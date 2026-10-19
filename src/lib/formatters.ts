@@ -1,3 +1,4 @@
+import { TZDate, tz } from '@date-fns/tz'
 import { format, formatDistanceToNow, isToday, isTomorrow } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
 
@@ -47,22 +48,56 @@ export function formatCompactCurrency(value: number | string): string {
 /*                                 Data e hora                                 */
 /* -------------------------------------------------------------------------- */
 
-const toDate = (v: string | Date): Date => (v instanceof Date ? v : new Date(v))
+/**
+ * Toda data é exibida no horário de Brasília, rode onde rodar: o servidor da
+ * Vercel está em UTC (a partida das 07:00 aparecia como 10:00) e o celular do
+ * motorista pode estar em outro fuso.
+ */
+const inSP = { in: tz(TIMEZONE) }
 
-export const formatDate = (v: string | Date) => format(toDate(v), 'dd/MM/yyyy')
-export const formatTime = (v: string | Date) => format(toDate(v), 'HH:mm')
-export const formatDateTime = (v: string | Date) =>
-  format(toDate(v), "dd/MM/yyyy 'às' HH:mm")
+/** 'YYYY-MM-DD' é data de calendário (vencimento, lançamento), não um instante. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Monta o instante a partir de data/hora "de parede" em Brasília. (Não use
+ * `new TZDate(string, tz)`: a string é lida como UTC antes de converter.)
+ */
+function wallClockInSP(date: string, time = '12:00'): Date {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number]
+  const [h, min] = time.split(':').map(Number) as [number, number]
+  return new Date(new TZDate(y, m - 1, d, h, min, TIMEZONE).getTime())
+}
+
+const toDate = (v: string | Date): Date => {
+  if (v instanceof Date) return v
+  // new Date('2026-10-01') é meia-noite UTC = 30/09 21:00 em Brasília.
+  if (DATE_ONLY.test(v)) return wallClockInSP(v)
+  return new Date(v)
+}
+
+const isValid = (d: Date) => !Number.isNaN(d.getTime())
+
+/** Valor que não é data (ex.: linha de totais "TOTAL") volta como veio, sem lançar. */
+function safeFormat(v: string | Date, pattern: string, options?: { locale?: typeof ptBR }) {
+  const d = toDate(v)
+  if (!isValid(d)) return typeof v === 'string' ? v : ''
+  return format(d, pattern, { ...inSP, ...options })
+}
+
+export const formatDate = (v: string | Date) => safeFormat(v, 'dd/MM/yyyy')
+export const formatTime = (v: string | Date) => safeFormat(v, 'HH:mm')
+export const formatDateTime = (v: string | Date) => safeFormat(v, "dd/MM/yyyy 'às' HH:mm")
 export const formatLongDate = (v: string | Date) =>
-  format(toDate(v), "EEEE, d 'de' MMMM", { locale: ptBR })
+  safeFormat(v, "EEEE, d 'de' MMMM", { locale: ptBR })
 
 /** "Hoje às 14:30" · "Amanhã às 07:00" · "12/08 às 07:00" */
 export function formatRelativeDateTime(v: string | Date): string {
   const d = toDate(v)
-  const time = format(d, 'HH:mm')
-  if (isToday(d)) return `Hoje às ${time}`
-  if (isTomorrow(d)) return `Amanhã às ${time}`
-  return `${format(d, 'dd/MM')} às ${time}`
+  if (!isValid(d)) return typeof v === 'string' ? v : ''
+  const time = format(d, 'HH:mm', inSP)
+  if (isToday(d, inSP)) return `Hoje às ${time}`
+  if (isTomorrow(d, inSP)) return `Amanhã às ${time}`
+  return `${format(d, 'dd/MM', inSP)} às ${time}`
 }
 
 export const formatTimeAgo = (v: string | Date) =>
@@ -70,7 +105,25 @@ export const formatTimeAgo = (v: string | Date) =>
 
 /** Formata para o value de um `<input type="datetime-local">`. */
 export const toDateTimeLocalValue = (v: string | Date) =>
-  format(toDate(v), "yyyy-MM-dd'T'HH:mm")
+  safeFormat(v, "yyyy-MM-dd'T'HH:mm")
+
+/** Hoje em Brasília, 'YYYY-MM-DD' (toISOString() já é "amanhã" depois das 21h). */
+export const todayISO = () => format(new Date(), 'yyyy-MM-dd', inSP)
+
+/**
+ * Converte o texto de um `<input type="datetime-local">` ("2026-07-13T07:30",
+ * hora de Brasília, sem fuso) para ISO UTC. Não usa `new Date(v)`: no servidor
+ * (UTC) isso gravaria a partida 3 horas adiantada.
+ */
+export function localDateTimeToISO(v: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2})?$/.exec(v)
+  return (m ? wallClockInSP(m[1]!, m[2]) : new Date(v)).toISOString()
+}
+
+/** Início do dia em Brasília, como ISO com offset — para filtros de período. */
+export const startOfDayISO = (date: string) => `${date}T00:00:00-03:00`
+/** Fim do dia em Brasília, como ISO com offset — para filtros de período. */
+export const endOfDayISO = (date: string) => `${date}T23:59:59.999-03:00`
 
 export { TIMEZONE }
 

@@ -1,117 +1,159 @@
 # Expresso Prime
 
-PWA de gestão para empresa de transporte de passageiros: viagens, embarque, cadastros,
-financeiro e relatórios.
+Sistema de gestão para transporte intermunicipal de passageiros. Reúne em um só lugar o
+cadastro de passageiros, a venda de passagens, a operação das viagens, o financeiro e os
+relatórios, com uma área própria para o motorista usar no celular durante o embarque.
 
-**Stack:** Next.js 16 (App Router) · React 19 · TypeScript · Tailwind 4 · shadcn/ui ·
-Supabase (Postgres + Auth + Storage + Realtime) · TanStack Query/Table · Zustand ·
-React Hook Form + Zod · Recharts · Serwist (PWA)
+Funciona como PWA: pode ser instalado na tela inicial e o check-in de passageiros continua
+funcionando sem internet, sincronizando quando o sinal volta.
 
----
+## Funcionalidades
 
-## Como rodar
+**Administração**
+
+- Cadastro de passageiros, motoristas, veículos e rotas, com documentos anexados
+- Criação de viagens com controle de lotação pelo veículo
+- Venda de passagens com forma de pagamento e valores a receber
+- Lista de embarque em tempo quase real, com impressão
+- Financeiro com receitas e despesas por categoria; a receita das passagens é lançada
+  automaticamente
+- Painel com indicadores do dia e do mês
+- Relatórios por viagem, motorista, veículo, rota, cidade e passageiro, exportáveis em PDF
+  e Excel
+- Histórico de alterações e backup diário
+
+**Motorista**
+
+- Lista das próprias viagens e da próxima partida
+- Início e encerramento da viagem, com registro dos horários reais
+- Check-in de passageiros por toque ou QR Code, inclusive offline
+- Inclusão de passageiro no embarque
+- Notificações de viagem atribuída, remarcada ou cancelada
+
+## Tecnologias
+
+| Camada | Ferramentas |
+|---|---|
+| Aplicação | Next.js 16 (App Router), React 19, TypeScript |
+| Interface | Tailwind CSS 4, shadcn/ui, Recharts, TanStack Table |
+| Formulários | React Hook Form, Zod |
+| Banco de dados | Neon (PostgreSQL), Drizzle ORM |
+| Autenticação | Neon Auth |
+| Arquivos | Vercel Blob (armazenamento privado) |
+| Offline / PWA | Serwist, IndexedDB (idb-keyval), Zustand |
+| Relatórios | @react-pdf/renderer, ExcelJS |
+
+## Requisitos
+
+- Node.js 22.9 ou superior
+- Conta no [Neon](https://neon.com) com o Neon Auth habilitado
+- Conta na [Vercel](https://vercel.com) com um Blob store privado
+
+## Instalação
 
 ```bash
+git clone https://github.com/joaorobson1/expressoprime.git
+cd expressoprime
 npm install
-cp .env.example .env.local     # preencha com as chaves do seu projeto Supabase
+cp .env.example .env.local
+```
+
+Preencha o `.env.local` (veja abaixo) e prepare o banco:
+
+```bash
+npm run db:migrate
+npm run seed:admin -- admin@empresa.com.br SenhaForte123 "Nome do Administrador"
 npm run dev
 ```
 
-### Banco de dados
+O sistema fica disponível em `http://localhost:3000`.
 
-1. **Supabase → SQL Editor** → cole e execute [`supabase/apply-all.sql`](supabase/apply-all.sql).
-   (Se o banco já tem as 10 primeiras migrations, rode só
-   [`supabase/apply-pending.sql`](supabase/apply-pending.sql).)
-2. Crie o administrador:
-   ```bash
-   node scripts/seed-admin.mjs voce@email.com SuaSenha123 "Seu Nome"
-   ```
+Depois de criar o administrador, acesse o Neon Console, vá em **Auth > Users** e use a
+opção **Make admin** nesse usuário. Essa permissão é necessária para que o sistema consiga
+criar as contas dos motoristas.
 
-Cada migration também existe isolada em `supabase/migrations/`, para aplicar via CLI
-(`supabase db push`) quando você tiver a senha do banco em mãos.
+## Variáveis de ambiente
 
-### Scripts
-
-| Comando | O que faz |
+| Variável | Descrição |
 |---|---|
-| `npm run dev` | Desenvolvimento (Turbopack; o service worker fica desligado) |
-| `npm run build` | Build de produção (**`--webpack`** — o Serwist ainda não suporta Turbopack) |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm run lint` | ESLint |
-| `npm run icons` | Regera os ícones do PWA a partir do SVG |
-| `npm run db:types` | Regera `src/types/database.types.ts` (exige `DATABASE_URL`) |
+| `DATABASE_URL` | Connection string do Neon (versão *pooled*) |
+| `NEON_AUTH_BASE_URL` | URL do Neon Auth, exibida em Auth no console do Neon |
+| `NEON_AUTH_COOKIE_SECRET` | Texto aleatório com no mínimo 32 caracteres |
+| `BLOB_READ_WRITE_TOKEN` | Token do Blob store privado da Vercel |
+| `NEXT_PUBLIC_APP_URL` | Endereço público do sistema |
+| `CRON_SECRET` | Texto aleatório usado para autorizar o backup automático |
 
----
+Para gerar os valores aleatórios:
 
-## Como o sistema está organizado
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+No Neon Auth, cadastre `http://localhost:3000` e o domínio de produção como domínios
+confiáveis.
+
+## Scripts
+
+| Comando | Descrição |
+|---|---|
+| `npm run dev` | Servidor de desenvolvimento |
+| `npm run build` | Build de produção |
+| `npm run start` | Executa o build de produção |
+| `npm run lint` | Análise estática com ESLint |
+| `npm run typecheck` | Verificação de tipos |
+| `npm run db:migrate` | Aplica as migrations pendentes |
+| `npm run seed:admin` | Cria ou promove o primeiro administrador |
+| `npm run icons` | Gera os ícones do PWA |
+
+## Estrutura
 
 ```
+db/migrations/      Schema do banco em SQL (tabelas, triggers, views e funções)
+scripts/            Migrations, criação do administrador e geração de ícones
 src/
-├── app/           (auth) · (admin) · (driver) · (account) · api/
-├── core/          action() · Result · erros · constantes · paginação
-├── features/      auth passengers drivers vehicles routes trips checkin
-│                  finance reports notifications search storage activity
-│                  └── cada uma: actions · queries · schemas · components
-├── components/    ui (shadcn) · data-table · charts · layout · shared
-├── lib/           supabase/ · formatters · validators · reports (pdf, excel)
-├── hooks/  stores/  providers/  types/
-supabase/migrations/
+  app/              Rotas: (auth), (admin), (driver), (account) e api/
+  core/             Server Actions, erros, constantes e paginação
+  db/               Conexão, schema Drizzle e utilitários de consulta
+  features/         Módulos por domínio (actions, queries, schemas, componentes)
+  components/       Componentes de interface compartilhados
+  lib/              Autenticação, arquivos, formatação e relatórios
+  hooks/ stores/    Hooks e estado do cliente (fila offline)
+  proxy.ts          Proteção das rotas autenticadas
 ```
 
-**Três regras sustentam o resto:**
+## Arquitetura
 
-1. **Zod é a fonte única da validação.** O mesmo schema valida o formulário (React Hook
-   Form) e a Server Action. Nenhuma regra existe em dois lugares.
-2. **Toda Server Action passa por `action()`** (`src/core/action.ts`): autoriza → valida →
-   executa → traduz o erro. Ela devolve `ActionResult`, nunca lança para o cliente.
-3. **A UI esconde; o banco proíbe.** Middleware, layout de servidor e RLS — três camadas.
-   Um motorista que digitar `/financeiro` não vê tela vazia: a RLS nega antes.
+O navegador não acessa o banco diretamente. Toda leitura e escrita passa pelo servidor,
+por Server Actions e consultas em Drizzle, e cada ação valida o perfil do usuário antes de
+executar. Na área do motorista, todas as consultas são filtradas pelas viagens atribuídas a
+ele, e as mudanças de status seguem um ciclo fixo: agendada, embarque, em viagem e
+concluída. O cancelamento é feito apenas pela administração.
 
----
+As regras que precisam valer em qualquer situação ficam no próprio banco, como triggers:
+limite de assentos, lançamento automático da receita das passagens, cancelamento em cascata
+quando a viagem é cancelada, registro de cada check-in e auditoria das alterações.
 
-## Decisões que não são óbvias
+O schema é mantido em SQL, em `db/migrations/`. O arquivo `src/db/schema.ts` descreve as
+mesmas tabelas para o Drizzle e deve ser atualizado junto com cada nova migration.
 
-**A receita de passagem não se lança à mão.** Um trigger (`sync_ticket_revenue`) cria,
-atualiza e remove a linha em `transactions` a partir de `trip_passengers`. Sem isso, a
-mesma passagem seria contada duas vezes — uma no valor cobrado, outra no lançamento
-manual — e o lucro do mês nunca fecharia.
+Datas e horários são tratados no fuso de Brasília (`America/Sao_Paulo`), tanto na exibição
+quanto nos filtros e nos lançamentos financeiros.
 
-**Check-in offline-first.** O motorista embarca gente onde não há sinal. Cada toque grava
-na fila local (IndexedDB) com um `client_event_id`, atualiza a tela na hora e sincroniza
-depois. O RPC `set_boarding_status` é idempotente por essa chave: reenviar o mesmo evento
-não registra o embarque duas vezes.
+Os documentos (CNH, CRLV, RG e comprovantes) ficam em armazenamento privado. O envio vai
+direto do navegador para o Vercel Blob, com autorização prévia do servidor, e a leitura
+acontece pela rota `/api/files`, que confere a permissão a cada acesso.
 
-**Nada é apagado.** Cadastros usam `deleted_at`. Excluir um passageiro de verdade levaria
-junto o histórico de viagens e a receita das passagens dele.
+Registros não são apagados: cadastros e lançamentos usam exclusão lógica (`deleted_at`),
+o que preserva o histórico de viagens e o financeiro.
 
-**O papel do usuário vive em `app_metadata`.** Em `user_metadata`, o próprio motorista
-poderia se promover a admin com um `updateUser()` no console do navegador.
-
-**Views com `security_invoker = on`.** Sem isso, a view roda como dono (postgres) e
-**ignora a RLS** — um motorista veria a viagem de todo mundo através dela.
-
-**Relatórios e planilhas são gerados no servidor.** Montar um .xlsx de milhares de linhas
-no navegador congela a aba — e quem abriria isso é um celular modesto.
-
-**A paleta dos gráficos foi validada, não escolhida no olho.** Receita × despesa mantêm
-ΔE 21,2 de separação sob protanopia. O verde fica abaixo de 3:1 de contraste no tema
-claro, então todo gráfico tem visão de tabela — a leitura nunca depende só da cor.
-
----
-
-## Deploy (Vercel)
+## Deploy
 
 1. Importe o repositório na Vercel.
-2. Variáveis de ambiente (Production + Preview):
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `SUPABASE_SERVICE_ROLE_KEY` ← nunca exponha no cliente
-   - `NEXT_PUBLIC_APP_URL` (a URL final, ex.: `https://app.expressoprime.com.br`)
-   - `CRON_SECRET` (qualquer valor aleatório)
-3. **Supabase → Authentication → URL Configuration:** adicione a URL de produção em
-   *Site URL* e em *Redirect URLs* (`https://…/auth/callback`).
-4. O backup noturno (`vercel.json` → 04:00 BRT) já vai junto: exporta o banco em JSON
-   para o bucket privado `backups`.
+2. Em **Storage**, crie um Blob store com acesso **Private** e conecte ao projeto.
+3. Cadastre as variáveis de ambiente em Production e Preview.
+4. Adicione o domínio de produção aos domínios confiáveis do Neon Auth.
+5. Rode `npm run db:migrate` com a `DATABASE_URL` de produção.
 
-O build de produção roda com `--webpack` — o Serwist (service worker) ainda não suporta
-Turbopack. Já está no `package.json`; a Vercel usa esse script automaticamente.
+O build usa webpack (`next build --webpack`), exigido pelo Serwist para gerar o service
+worker. O backup diário está agendado em `vercel.json` e grava uma cópia do banco em JSON
+no Blob privado.

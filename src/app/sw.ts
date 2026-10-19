@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { defaultCache } from '@serwist/next/worker'
 import type { PrecacheEntry, SerwistGlobalConfig } from 'serwist'
-import { NetworkOnly, Serwist } from 'serwist'
+import { NetworkFirst, NetworkOnly, Serwist } from 'serwist'
 
 declare global {
   interface WorkerGlobalScope extends SerwistGlobalConfig {
@@ -18,12 +18,19 @@ const serwist = new Serwist({
   navigationPreload: true,
   runtimeCaching: [
     {
-      // Escrita no Supabase NUNCA sai do cache nem é reexecutada pelo SW.
-      // O check-in offline tem a própria fila, com chave de idempotência —
-      // deixar o SW repetir um POST duplicaria embarques.
-      matcher: ({ url, request }) =>
-        url.hostname.endsWith('.supabase.co') && request.method !== 'GET',
+      // API nunca passa pelo cache: login (/api/auth), documentos pessoais
+      // (/api/files), relatórios e backup. E o SW nunca repete um POST — o
+      // check-in offline tem fila própria com chave de idempotência.
+      matcher: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/api/'),
       handler: new NetworkOnly(),
+    },
+    {
+      // Páginas e payloads RSC: rede primeiro, com timeout curto — com sinal
+      // fraco, em 4 s cai na última versão salva em vez de ficar pendurado.
+      // O cache é apagado no logout (ver ClearOfflineData na tela de login).
+      matcher: ({ request, sameOrigin }) =>
+        sameOrigin && (request.mode === 'navigate' || request.headers.get('RSC') === '1'),
+      handler: new NetworkFirst({ cacheName: 'pages', networkTimeoutSeconds: 4 }),
     },
     ...defaultCache,
   ],

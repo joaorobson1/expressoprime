@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { OPEN_TRIP_STATUSES, ROUTES } from '@/core/constants'
+import { requireAdmin } from '@/features/auth/queries'
 import { listActiveDrivers } from '@/features/drivers/queries'
 import { listActiveRoutes } from '@/features/routes/queries'
 import { deleteTrip } from '@/features/trips/actions'
@@ -37,6 +38,7 @@ import {
 } from '@/lib/formatters'
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdmin()
   const trip = await getTrip((await params).id)
   return { title: trip ? `${trip.code} · ${trip.route_name}` : 'Viagem' }
 }
@@ -47,6 +49,9 @@ export default async function TripDetailPage({
   params: Promise<{ id: string }>
 }) {
   const { id } = await params
+  // O layout já checa, mas layout não re-renderiza em navegação no cliente:
+  // a barreira fica junto dos dados.
+  await requireAdmin()
 
   const trip = await getTrip(id)
   if (!trip) notFound()
@@ -76,7 +81,9 @@ export default async function TripDetailPage({
     drivers: drivers.map((d) => ({ id: d.id, full_name: d.full_name, phone: d.phone })),
   }
 
-  const routePrice = routes.find((r) => r.id === trip.route_id)?.default_price ?? 0
+  // Da própria viagem (view), não de listActiveRoutes: com a rota inativada,
+  // ela some da lista e o preço padrão virava 0.
+  const routePrice = trip.route_default_price
   const isOpen = OPEN_TRIP_STATUSES.includes(trip.status)
   const occupancy = trip.seats_total > 0 ? (trip.passengers_count / trip.seats_total) * 100 : 0
 
@@ -109,7 +116,7 @@ export default async function TripDetailPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <TripStatusSelect tripId={trip.id} status={trip.status} />
+              <TripStatusSelect tripId={trip.id} status={trip.status} mode="admin" />
               <TripQrDialog code={trip.code} routeName={trip.route_name} />
               <PrintButton />
               <TripFormDialog
@@ -186,7 +193,7 @@ export default async function TripDetailPage({
             </CardHeader>
 
             <CardContent>
-              <TripPassengerList tripId={trip.id} passengers={passengers} />
+              <TripPassengerList passengers={passengers} />
             </CardContent>
           </Card>
 

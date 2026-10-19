@@ -1,78 +1,75 @@
 'use server'
 
+import { del } from '@vercel/blob'
+import { eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { action } from '@/core/action'
 import { ROUTES, STORAGE_BUCKETS } from '@/core/constants'
-import { AppError } from '@/core/errors'
-import { createClient } from '@/lib/supabase/server'
+import { AppError, NotFoundError } from '@/core/errors'
+import { withUser } from '@/db'
+import { drivers, passengers, vehicleDocuments } from '@/db/schema'
+import { parsePath } from '@/lib/storage/access'
 
-const BUCKETS = [
-  STORAGE_BUCKETS.passengerDocs,
-  STORAGE_BUCKETS.driverDocs,
-  STORAGE_BUCKETS.vehicleDocs,
-  STORAGE_BUCKETS.receipts,
-] as const
+/** O caminho tem de ser da pasta certa: `<bucket>/<id do dono>/…`. */
+const pathIn = (bucket: string, ownerKey: string) =>
+  z
+    .string()
+    .nullable()
+    .refine(
+      (p) => p === null || parsePath(p)?.bucket === bucket,
+      'Caminho de arquivo inválido.',
+    )
+    .describe(ownerKey)
 
-/**
- * URL assinada de curta duração.
- *
- * Documento de passageiro e CNH são dados pessoais: os buckets são privados e
- * o acesso passa por aqui, com a RLS validando quem pede. Um link público
- * ficaria acessível para sempre, a quem o encontrasse.
- */
-export const getDocumentUrl = action({
-  schema: z.object({
-    bucket: z.enum(BUCKETS),
-    path: z.string().min(1),
-  }),
-  handler: async ({ bucket, path }) => {
-    const supabase = await createClient()
-
-    const { data, error } = await supabase.storage
-      .from(bucket)
-      .createSignedUrl(path, 60 * 5) // 5 minutos: tempo de abrir e conferir
-
-    if (error || !data) throw new AppError('Não foi possível abrir o documento.')
-
-    return { url: data.signedUrl }
-  },
-})
+/** Remove o arquivo antigo: manter o objeto órfão é vazamento de dado pessoal e custo. */
+async function deleteBlob(pathname: string | null | undefined) {
+  if (!pathname) return
+  try {
+    await del(pathname)
+  } catch (error) {
+    console.error('[storage] falha ao remover', pathname, error)
+  }
+}
 
 export const attachPassengerDocument = action({
   role: 'admin',
-  schema: z.object({
-    id: z.uuid(),
-    path: z.string().nullable(),
-  }),
-  handler: async ({ id, path }) => {
-    const supabase = await createClient()
+  schema: z.object({ id: z.uuid(), path: pathIn(STORAGE_BUCKETS.passengerDocs, 'passenger') }),
+  handler: async ({ id, path }, { user }) => {
+    if (path && parsePath(path)?.ownerId !== id) throw new AppError('Arquivo de outro passageiro.')
 
-    const { error } = await supabase
-      .from('passengers')
-      .update({ document_file_path: path })
-      .eq('id', id)
+    const previous = await withUser(user.id, async (tx) => {
+      const [old] = await tx
+        .select({ path: passengers.document_file_path })
+        .from(passengers)
+        .where(eq(passengers.id, id))
+      if (!old) throw new NotFoundError('Passageiro')
+      await tx.update(passengers).set({ document_file_path: path }).where(eq(passengers.id, id))
+      return old.path
+    })
 
-    if (error) throw error
+    if (previous && previous !== path) await deleteBlob(previous)
     revalidatePath(ROUTES.passengers)
   },
 })
 
 export const attachDriverCnh = action({
   role: 'admin',
-  schema: z.object({
-    id: z.uuid(),
-    path: z.string().nullable(),
-  }),
-  handler: async ({ id, path }) => {
-    const supabase = await createClient()
+  schema: z.object({ id: z.uuid(), path: pathIn(STORAGE_BUCKETS.driverDocs, 'driver') }),
+  handler: async ({ id, path }, { user }) => {
+    if (path && parsePath(path)?.ownerId !== id) throw new AppError('Arquivo de outro motorista.')
 
-    const { error } = await supabase
-      .from('drivers')
-      .update({ cnh_file_path: path })
-      .eq('id', id)
+    const previous = await withUser(user.id, async (tx) => {
+      const [old] = await tx
+        .select({ path: drivers.cnh_file_path })
+        .from(drivers)
+        .where(eq(drivers.id, id))
+      if (!old) throw new NotFoundError('Motorista')
+      await tx.update(drivers).set({ cnh_file_path: path }).where(eq(drivers.id, id))
+      return old.path
+    })
 
-    if (error) throw error
+    if (previous && previous !== path) await deleteBlob(previous)
     revalidatePath(ROUTES.drivers)
   },
 })
@@ -82,7 +79,10 @@ export const addVehicleDocument = action({
   schema: z.object({
     vehicle_id: z.uuid(),
     type: z.string().trim().min(2, 'Informe o tipo do documento.'),
-    file_path: z.string().min(1),
+    file_path: z
+      .string()
+      .min(1)
+      .refine((p) => parsePath(p)?.bucket === STORAGE_BUCKETS.vehicleDocs, 'Caminho inválido.'),
     expires_at: z
       .string()
       .trim()
@@ -91,13 +91,10 @@ export const addVehicleDocument = action({
       .default(null),
   }),
   handler: async (input, { user }) => {
-    const supabase = await createClient()
-
-    const { error } = await supabase
-      .from('vehicle_documents')
-      .insert({ ...input, created_by: user.id })
-
-    if (error) throw error
+    if (parsePath(input.file_path)?.ownerId !== input.vehicle_id) {
+      throw new AppError('Arquivo de outro veículo.')
+    }
+    await withUser(user.id, (tx) => tx.insert(vehicleDocuments).values(input))
     revalidatePath(ROUTES.vehicles)
   },
 })
@@ -105,24 +102,16 @@ export const addVehicleDocument = action({
 export const removeVehicleDocument = action({
   role: 'admin',
   schema: z.object({ id: z.uuid() }),
-  handler: async ({ id }) => {
-    const supabase = await createClient()
+  handler: async ({ id }, { user }) => {
+    const [removed] = await withUser(user.id, (tx) =>
+      tx
+        .delete(vehicleDocuments)
+        .where(eq(vehicleDocuments.id, id))
+        .returning({ file_path: vehicleDocuments.file_path }),
+    )
+    if (!removed) throw new NotFoundError('Documento')
 
-    const { data, error } = await supabase
-      .from('vehicle_documents')
-      .delete()
-      .eq('id', id)
-      .select('file_path')
-      .maybeSingle()
-
-    if (error) throw error
-
-    // Remove o arquivo também: manter o objeto órfão no bucket é vazamento de
-    // dado pessoal e conta como armazenamento pago.
-    if (data?.file_path) {
-      await supabase.storage.from(STORAGE_BUCKETS.vehicleDocs).remove([data.file_path])
-    }
-
+    await deleteBlob(removed.file_path)
     revalidatePath(ROUTES.vehicles)
   },
 })

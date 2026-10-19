@@ -1,6 +1,8 @@
 import 'server-only'
 
-import { createClient } from '@/lib/supabase/server'
+import { desc, eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { activityLogs, profiles } from '@/db/schema'
 import type { Tables } from '@/types/database.types'
 
 export interface ActivityEntry extends Tables<'activity_logs'> {
@@ -25,28 +27,18 @@ export const ACTION_LABELS: Record<string, string> = {
 }
 
 export async function listActivity(limit = 50): Promise<ActivityEntry[]> {
-  const supabase = await createClient()
-
-  const { data, error } = await supabase
-    .from('activity_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
+  // Left join: entradas sem autor (triggers do sistema) ou com perfil removido
+  // continuam aparecendo.
+  const rows = await db
+    .select({ entry: activityLogs, profile_name: profiles.full_name })
+    .from(activityLogs)
+    .leftJoin(profiles, eq(profiles.id, activityLogs.actor_id))
+    .orderBy(desc(activityLogs.created_at), desc(activityLogs.id))
     .limit(limit)
 
-  if (error) throw error
-
-  // Resolve o autor em uma consulta só, em vez de um join por linha.
-  const actorIds = [...new Set(data.map((entry) => entry.actor_id).filter(Boolean))]
-
-  const { data: profiles } = actorIds.length
-    ? await supabase.from('profiles').select('id, full_name').in('id', actorIds as string[])
-    : { data: [] }
-
-  const names = new Map((profiles ?? []).map((p) => [p.id, p.full_name]))
-
-  return data.map((entry) => ({
+  return rows.map(({ entry, profile_name }) => ({
     ...entry,
-    actor_name: entry.actor_id ? (names.get(entry.actor_id) ?? 'Usuário removido') : 'Sistema',
+    actor_name: entry.actor_id ? (profile_name ?? 'Usuário removido') : 'Sistema',
   }))
 }
 

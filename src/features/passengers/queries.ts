@@ -1,72 +1,64 @@
 import 'server-only'
 
-import { paginate, rangeOf, type ListParams, type Paginated } from '@/core/pagination'
-import { createClient } from '@/lib/supabase/server'
+import { and, asc, desc, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
+import type { ListParams, Paginated } from '@/core/pagination'
+import { db } from '@/db'
+import { contains, containsUnaccent, listPage } from '@/db/helpers'
+import { passengers } from '@/db/schema'
 import { onlyDigits } from '@/lib/formatters'
 import type { Tables } from '@/types/database.types'
 
 export type Passenger = Tables<'passengers'>
 
-/** Colunas que a UI pode ordenar. Sem essa lista, `?sort=` viraria injeção na query. */
+/** Colunas que a UI pode ordenar. Sem essa lista, `?sort=` viraria coluna arbitrária. */
 export const PASSENGER_SORTS = ['full_name', 'city', 'created_at'] as const
+type PassengerSort = (typeof PASSENGER_SORTS)[number]
 
 export async function listPassengers(params: ListParams): Promise<Paginated<Passenger>> {
-  const supabase = await createClient()
-
-  let query = supabase
-    .from('passengers')
-    .select('*', { count: 'exact' })
-    .is('deleted_at', null)
+  const conditions: (SQL | undefined)[] = [isNull(passengers.deleted_at)]
 
   if (params.search) {
-    // Busca por nome OU telefone OU CPF numa tacada. Se o termo tem dígitos,
+    // Nome OU cidade OU telefone OU CPF numa tacada. Se o termo tem dígitos,
     // procuramos também pelo número cru — o usuário digita "38 99999" com máscara.
-    const term = params.search.replace(/[%,()]/g, '')
-    const digits = onlyDigits(term)
-
-    const conditions = [`full_name.ilike.%${term}%`, `city.ilike.%${term}%`]
-    if (digits.length >= 3) {
-      conditions.push(`phone.ilike.%${digits}%`, `cpf.ilike.%${digits}%`)
-    }
-
-    query = query.or(conditions.join(','))
+    const digits = onlyDigits(params.search)
+    conditions.push(
+      or(
+        containsUnaccent(passengers.full_name, params.search),
+        containsUnaccent(passengers.city, params.search),
+        digits.length >= 3 ? contains(passengers.phone, digits) : undefined,
+        digits.length >= 3 ? contains(passengers.cpf, digits) : undefined,
+      ),
+    )
   }
 
   if (params.filters.city) {
-    query = query.ilike('city', params.filters.city)
+    conditions.push(sql`public.f_unaccent(lower(${passengers.city})) = public.f_unaccent(lower(${params.filters.city}))`)
   }
 
-  query = params.sort
-    ? query.order(params.sort, { ascending: params.dir === 'asc' })
-    : query.order('created_at', { ascending: false })
+  const where = and(...conditions)
+  const sortColumn = passengers[(params.sort as PassengerSort | null) ?? 'created_at']
+  const order = params.dir === 'asc' ? asc(sortColumn) : desc(sortColumn)
 
-  const [from, to] = rangeOf(params)
-  const { data, count, error } = await query.range(from, to)
-
-  if (error) throw error
-  return paginate(data ?? [], count ?? 0, params)
+  return listPage(params, passengers, where, (limit, offset) =>
+    db.select().from(passengers).where(where).orderBy(order, asc(passengers.id)).limit(limit).offset(offset),
+  )
 }
 
 export async function getPassenger(id: string): Promise<Passenger | null> {
-  const supabase = await createClient()
-  const { data } = await supabase
-    .from('passengers')
-    .select('*')
-    .eq('id', id)
-    .is('deleted_at', null)
-    .maybeSingle()
-
-  return data
+  const [row] = await db
+    .select()
+    .from(passengers)
+    .where(and(eq(passengers.id, id), isNull(passengers.deleted_at)))
+    .limit(1)
+  return row ?? null
 }
 
-/** Cidades distintas — alimenta o filtro da listagem. */
+/** Cidades distintas (sem duplicar "Montes Claros" e "montes claros"). */
 export async function listPassengerCities(): Promise<string[]> {
-  const supabase = await createClient()
-  const { data } = await supabase
-    .from('passengers')
-    .select('city')
-    .is('deleted_at', null)
-    .order('city')
-
-  return [...new Set((data ?? []).map((r) => r.city))]
+  const rows = await db
+    .selectDistinctOn([sql`public.f_unaccent(lower(${passengers.city}))`], { city: passengers.city })
+    .from(passengers)
+    .where(isNull(passengers.deleted_at))
+    .orderBy(sql`public.f_unaccent(lower(${passengers.city}))`)
+  return rows.map((r) => r.city)
 }

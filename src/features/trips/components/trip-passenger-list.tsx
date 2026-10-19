@@ -27,7 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useRealtimeRefresh } from '@/hooks/use-realtime-refresh'
+import { useAutoRefresh } from '@/hooks/use-auto-refresh'
 import { formatCpf, formatCurrency, formatPhone, whatsappLink } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import { removeTripPassenger } from '../actions'
@@ -37,17 +37,11 @@ import { EditSaleDialog } from './edit-sale-dialog'
 /**
  * Lista de embarque (visão do admin).
  *
- * Assina o Realtime da viagem: quando o motorista marca um embarque no celular,
- * esta tabela atualiza sozinha, sem F5.
+ * Atualiza sozinha a cada poucos segundos: quando o motorista marca um embarque
+ * no celular, o admin vê sem apertar F5.
  */
-export function TripPassengerList({
-  tripId,
-  passengers,
-}: {
-  tripId: string
-  passengers: TripPassenger[]
-}) {
-  useRealtimeRefresh({ table: 'trip_passengers', filter: `trip_id=eq.${tripId}` })
+export function TripPassengerList({ passengers }: { passengers: TripPassenger[] }) {
+  useAutoRefresh()
 
   if (passengers.length === 0) {
     return (

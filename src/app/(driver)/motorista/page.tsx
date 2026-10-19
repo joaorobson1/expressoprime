@@ -3,24 +3,22 @@ import Link from 'next/link'
 import { EmptyState } from '@/components/shared/empty-state'
 import { Button } from '@/components/ui/button'
 import { ROUTES } from '@/core/constants'
-import { requireRole } from '@/features/auth/queries'
+import { requireDriver } from '@/features/auth/queries'
 import { QrScanner } from '@/features/checkin/components/qr-scanner'
 import { DriverTripCard } from '@/features/trips/components/driver-trip-card'
-import { getNextDriverTrip, listDriverTrips } from '@/features/trips/queries'
+import { getNextDriverTrip, listUpcomingDriverTrips } from '@/features/trips/queries'
 
 export const metadata = { title: 'Início' }
 
 export default async function DriverHomePage() {
-  const [{ profile }, nextTrip, trips] = await Promise.all([
-    requireRole('driver'),
-    getNextDriverTrip(),
-    listDriverTrips(10),
-  ])
+  const { profile, driverId } = await requireDriver()
 
-  // As "próximas" excluem a que já está em destaque no topo.
-  const upcoming = trips.filter(
-    (t) => t.id !== nextTrip?.id && ['scheduled', 'boarding', 'in_progress'].includes(t.status),
-  )
+  const nextTrip = await getNextDriverTrip(driverId)
+  // "Depois dessa": as seguintes, da mais próxima para a mais distante,
+  // excluindo a que já está em destaque no topo.
+  const upcoming = nextTrip
+    ? await listUpcomingDriverTrips(driverId, { excludeId: nextTrip.id, limit: 3 })
+    : []
 
   return (
     <div className="space-y-6">
@@ -57,7 +55,7 @@ export default async function DriverHomePage() {
           </div>
 
           <div className="space-y-3">
-            {upcoming.slice(0, 3).map((trip) => (
+            {upcoming.map((trip) => (
               <DriverTripCard key={trip.id} trip={trip} />
             ))}
           </div>

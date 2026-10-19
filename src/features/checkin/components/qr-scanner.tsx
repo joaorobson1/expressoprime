@@ -45,7 +45,14 @@ export function QrScanner() {
 
   const go = (value: string) => {
     startTransition(async () => {
-      const result = await resolveTripByCode({ code: value })
+      let result: Awaited<ReturnType<typeof resolveTripByCode>>
+      try {
+        result = await resolveTripByCode({ code: value })
+      } catch {
+        // Offline a Server Action LANÇA — sem isto a tela cairia no error boundary.
+        toast.error('Sem conexão. Abra a viagem pela lista quando o sinal voltar.')
+        return
+      }
 
       if (result.ok) {
         setOpen(false)

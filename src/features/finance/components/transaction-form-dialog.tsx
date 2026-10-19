@@ -28,7 +28,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { ActionResult } from '@/core/result'
 import { useActionForm } from '@/hooks/use-action-form'
-import { formatDate } from '@/lib/formatters'
+import { formatDate, todayISO } from '@/lib/formatters'
 import { createTransaction, updateTransaction } from '../actions'
 import type { Category, TransactionRow } from '../queries'
 import { transactionSchema, type TransactionInput } from '../schemas'
@@ -71,7 +71,8 @@ export function TransactionFormDialog({
       category_id: transaction?.category_id ?? '',
       description: transaction?.description ?? '',
       amount: transaction?.amount ?? 0,
-      occurred_on: transaction?.occurred_on ?? new Date().toISOString().slice(0, 10),
+      // Hoje em Brasília: toISOString() já seria "amanhã" depois das 21h.
+      occurred_on: transaction?.occurred_on ?? todayISO(),
       payment_method: transaction?.payment_method ?? null,
       trip_id: transaction?.trip_id ?? null,
       is_settled: transaction?.is_settled ?? true,
@@ -87,9 +88,11 @@ export function TransactionFormDialog({
   const type = form.watch('type')
 
   // As categorias seguem o tipo: escolher "Saída" e ver "Passagens" na lista
-  // seria um convite ao erro de classificação.
+  // seria um convite ao erro de classificação. E categorias de sistema
+  // ("Passagens") ficam de fora: a receita delas é gerada pela venda — lançá-la
+  // à mão contaria em dobro. (O servidor também recusa.)
   const categoryOptions = options.categories
-    .filter((c) => c.type === type)
+    .filter((c) => c.type === type && !c.is_system)
     .map((c) => ({ value: c.id, label: c.name }))
 
   const tripOptions = options.trips.map((t) => ({

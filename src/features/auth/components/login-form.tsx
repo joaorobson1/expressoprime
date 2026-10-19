@@ -43,8 +43,10 @@ export function LoginForm() {
 
       // O middleware já sabe o papel; respeitamos o destino pretendido
       // (?next=) quando o usuário caiu no login por estar deslogado.
+      // Só caminho interno: `//site.com` e `/\site.com` levariam para fora (phishing).
       const next = searchParams.get('next')
-      router.replace(next && next.startsWith('/') ? next : result.data.redirectTo)
+      const isInternal = !!next && /^\/(?![/\\])/.test(next)
+      router.replace(isInternal ? next : result.data.redirectTo)
       router.refresh()
     })
   }

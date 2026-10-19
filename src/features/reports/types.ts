@@ -47,8 +47,9 @@ export const reportParamsSchema = z.object({
   type: z.enum(
     Object.keys(REPORT_TYPES) as [ReportType, ...ReportType[]],
   ),
-  from: z.string().min(1, 'Informe a data inicial.'),
-  to: z.string().min(1, 'Informe a data final.'),
+  // 'YYYY-MM-DD': o valor vai para o banco — texto livre viraria erro de cast.
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data inicial.'),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data final.'),
   driver: z.string().optional(),
   vehicle: z.string().optional(),
   route: z.string().optional(),

@@ -1,6 +1,6 @@
 'use client'
 
-import { forwardRef } from 'react'
+import { forwardRef, useEffect, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { formatCpf, formatPhone, formatPlate, onlyDigits, parseCurrency } from '@/lib/formatters'
 
@@ -27,7 +27,13 @@ export const PhoneInput = forwardRef<HTMLInputElement, BaseProps>(
       autoComplete="tel"
       placeholder="(38) 99999-8888"
       value={value ? formatPhone(value) : ''}
-      onChange={(e) => onChange(onlyDigits(e.target.value).slice(0, 11))}
+      onChange={(e) => {
+        // Colado com DDI ("+55 38 99999-8888"): tira o 55, senão o slice
+        // cortava o fim e gravava um número errado que ainda passava na validação.
+        let digits = onlyDigits(e.target.value)
+        if (digits.length > 11 && digits.startsWith('55')) digits = digits.slice(2)
+        onChange(digits.slice(0, 11))
+      }}
       {...props}
     />
   ),
@@ -94,27 +100,63 @@ export const NumberInput = forwardRef<
 ))
 NumberInput.displayName = 'NumberInput'
 
-/** Dinheiro. Entrega um `number` — o formulário nunca vê string formatada. */
+/** Número → texto do campo, no formato brasileiro ("35,5" e não "35.5"). */
+const toCurrencyText = (value: number | string) => {
+  const n = typeof value === 'string' ? parseCurrency(value) : value
+  return n ? String(n).replace('.', ',') : ''
+}
+
+/**
+ * Dinheiro. Entrega um `number` — o formulário nunca vê string formatada.
+ *
+ * O TEXTO digitado fica em estado local. Antes, o campo era reconstruído a partir
+ * do número a cada tecla: ao digitar "35," o número era 35 e a vírgula sumia —
+ * era impossível digitar centavos (e "0,50" virava campo vazio).
+ */
 export const CurrencyInput = forwardRef<
   HTMLInputElement,
   Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'> & {
     value: number | string
     onChange: (value: number) => void
   }
->(({ value, onChange, className, ...props }, ref) => (
-  <div className="relative">
-    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
-      R$
-    </span>
-    <Input
-      ref={ref}
-      inputMode="decimal"
-      placeholder="0,00"
-      className={`tabular pl-9 ${className ?? ''}`}
-      value={value === 0 || value === '' ? '' : String(value).replace('.', ',')}
-      onChange={(e) => onChange(parseCurrency(e.target.value))}
-      {...props}
-    />
-  </div>
-))
+>(({ value, onChange, className, onBlur, ...props }, ref) => {
+  const [text, setText] = useState(() => toCurrencyText(value))
+
+  // Valor trocado por fora (reset do formulário, edição de outro registro):
+  // só sobrescreve o texto quando o número realmente difere do digitado.
+  useEffect(() => {
+    const external = typeof value === 'string' ? parseCurrency(value) : value
+    if (external !== parseCurrency(text)) setText(toCurrencyText(value))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reage só a mudanças externas
+  }, [value])
+
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
+        R$
+      </span>
+      <Input
+        ref={ref}
+        inputMode="decimal"
+        placeholder="0,00"
+        className={`tabular pl-9 ${className ?? ''}`}
+        value={text}
+        onChange={(e) => {
+          // Só dígitos e UMA vírgula (ponto vira vírgula), no máximo 2 casas.
+          const cleaned = e.target.value.replace(/\./g, ',').replace(/[^\d,]/g, '')
+          const [int = '', ...rest] = cleaned.split(',')
+          const next = rest.length ? `${int},${rest.join('').slice(0, 2)}` : int
+          setText(next)
+          onChange(parseCurrency(next))
+        }}
+        onBlur={(e) => {
+          // Ao sair do campo, normaliza: "35," → "35"; "0,5" → "0,5".
+          setText(toCurrencyText(parseCurrency(text)))
+          onBlur?.(e)
+        }}
+        {...props}
+      />
+    </div>
+  )
+})
 CurrencyInput.displayName = 'CurrencyInput'

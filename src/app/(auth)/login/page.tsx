@@ -1,7 +1,10 @@
 import { Bus, ShieldCheck, WifiOff } from 'lucide-react'
+import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
+import { getSessionUser, homeFor } from '@/features/auth/queries'
 import { Logo } from '@/components/brand/logo'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ClearOfflineData } from '@/features/auth/components/clear-offline-data'
 import { LoginForm } from '@/features/auth/components/login-form'
 
 export const metadata = { title: 'Entrar' }
@@ -12,7 +15,11 @@ const HIGHLIGHTS = [
   { icon: ShieldCheck, title: 'Cada um vê o que é seu', text: 'O motorista acessa apenas as próprias viagens.' },
 ]
 
-export default function LoginPage() {
+export default async function LoginPage() {
+  // Já logado: vai direto para a home do seu papel.
+  const user = await getSessionUser()
+  if (user) redirect(homeFor(user.profile.role))
+
   return (
     <main className="grid min-h-dvh lg:grid-cols-2">
       {/* Painel de marca — escondido no celular, onde o motorista quer só o login. */}
@@ -66,6 +73,7 @@ export default function LoginPage() {
             </div>
           </div>
 
+          <ClearOfflineData />
           <Suspense fallback={<Skeleton className="h-64 w-full" />}>
             <LoginForm />
           </Suspense>

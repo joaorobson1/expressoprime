@@ -1,7 +1,43 @@
 import 'server-only'
 
+import { tz } from '@date-fns/tz'
+import { format } from 'date-fns'
 import ExcelJS from 'exceljs'
 import type { Report } from '@/features/reports/types'
+import { TIMEZONE } from '@/lib/formatters'
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Célula de data no Excel.
+ *
+ * O Excel não tem fuso: a célula guarda a data "de parede". O exceljs grava o
+ * `Date` pelo valor UTC — então montamos um Date cujo UTC É o horário de
+ * Brasília. Sem isso, a partida das 22:00 de 10/03 virava 11/03 01:00.
+ *
+ *  - 'YYYY-MM-DD' (lançamento): data de calendário, sem hora.
+ *  - instante ISO (partida): convertido para Brasília, com hora.
+ */
+function toExcelDate(value: string): { date: Date; hasTime: boolean } | null {
+  if (DATE_ONLY.test(value)) {
+    const [y, m, d] = value.split('-').map(Number) as [number, number, number]
+    return { date: new Date(Date.UTC(y, m - 1, d)), hasTime: false }
+  }
+
+  const instant = new Date(value)
+  if (Number.isNaN(instant.getTime())) return null
+
+  const wall = format(instant, 'yyyy-MM-dd-HH-mm-ss', { in: tz(TIMEZONE) })
+  const [y, mo, d, h, mi, s] = wall.split('-').map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+  return { date: new Date(Date.UTC(y, mo - 1, d, h, mi, s)), hasTime: true }
+}
 
 /**
  * Gera o .xlsx no SERVIDOR.
@@ -68,16 +104,25 @@ export async function reportToExcel(report: Report): Promise<Buffer> {
   /* --------------------------------- Linhas -------------------------------- */
 
   for (const row of report.rows) {
-    sheet.addRow(
-      report.columns.map((column) => {
+    const withTime: number[] = []
+
+    const sheetRow = sheet.addRow(
+      report.columns.map((column, index) => {
         const value = row[column.key]
 
         if (column.format === 'date' && typeof value === 'string' && value) {
-          return new Date(value)
+          const parsed = toExcelDate(value)
+          if (!parsed) return value
+          if (parsed.hasTime) withTime.push(index + 1)
+          return parsed.date
         }
         return value ?? ''
       }),
     )
+
+    for (const columnNumber of withTime) {
+      sheetRow.getCell(columnNumber).numFmt = 'dd/mm/yyyy hh:mm'
+    }
   }
 
   /* --------------------------------- Totais -------------------------------- */

@@ -17,7 +17,7 @@ import {
 import { ROUTES } from '@/core/constants'
 import { ALL_ADMIN_ITEMS } from '@/components/layout/nav-config'
 import { useDebounce } from '@/hooks/use-debounce'
-import { createClient } from '@/lib/supabase/client'
+import { searchEverything, type SearchResult } from '../actions'
 
 const KIND_META = {
   passenger: { label: 'Passageiros', icon: Users, href: () => ROUTES.passengers },
@@ -54,23 +54,22 @@ export function CommandPalette() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const { data: results = [], isFetching } = useQuery({
-    queryKey: ['global-search', debounced],
-    // Menos de 2 letras casaria com meio banco — não vale a ida ao servidor.
-    enabled: debounced.trim().length >= 2,
-    queryFn: async () => {
-      const supabase = createClient()
-      const { data, error } = await supabase.rpc('global_search', {
-        p_term: debounced.trim(),
-        p_limit: 5,
-      })
+  const query = debounced.trim()
 
-      if (error) throw error
-      return data
+  const { data: results = [], isFetching } = useQuery({
+    queryKey: ['global-search', query],
+    // Menos de 2 letras casaria com meio banco — não vale a ida ao servidor.
+    enabled: open && query.length >= 2,
+    staleTime: 30_000,
+    queryFn: async (): Promise<SearchResult[]> => {
+      // Server Action (só admin): o navegador não fala mais com o banco.
+      const result = await searchEverything({ term: query, limit: 5 })
+      if (!result.ok) throw new Error(result.error)
+      return result.data
     },
   })
 
-  const grouped = results.reduce<Record<string, typeof results>>((acc, item) => {
+  const grouped = results.reduce<Record<string, SearchResult[]>>((acc, item) => {
     ;(acc[item.kind] ??= []).push(item)
     return acc
   }, {})

@@ -1,6 +1,6 @@
 'use client'
 
-import { Check, CloudOff, Loader2, MessageCircle, RefreshCw, UserX, X } from 'lucide-react'
+import { AlertTriangle, Check, CloudOff, Loader2, MessageCircle, RefreshCw, UserX, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/sheet'
 import { BOARDING_STATUS } from '@/core/constants'
 import type { TripPassenger } from '@/features/trips/queries'
-import { useRealtimeRefresh } from '@/hooks/use-realtime-refresh'
+import { useAutoRefresh } from '@/hooks/use-auto-refresh'
 import { formatCurrency, formatPhone, whatsappLink } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import type { BoardingStatus } from '@/types/database.types'
@@ -27,24 +27,32 @@ import { useCheckin } from '../use-checkin'
  * fica fixo no topo, sempre visível.
  */
 export function CheckinList({
-  tripId,
+  userId,
   passengers,
   seatsTotal,
 }: {
-  tripId: string
+  /** Profile logado: cada evento da fila offline carrega o dono. */
+  userId: string
   passengers: TripPassenger[]
   seatsTotal: number
 }) {
-  const { check, flush, statusOf, online, syncing, pendingCount, isPending } = useCheckin()
+  const {
+    check,
+    flush,
+    statusOf,
+    online,
+    syncing,
+    pendingCount,
+    failedCount,
+    lastFailure,
+    discardFailed,
+    isPending,
+  } = useCheckin(userId)
   const [selected, setSelected] = useState<TripPassenger | null>(null)
 
-  // Enquanto houver embarque na fila local, NÃO deixamos o Realtime recarregar:
-  // o servidor ainda não sabe do último toque e a tela "voltaria atrás".
-  useRealtimeRefresh({
-    table: 'trip_passengers',
-    filter: `trip_id=eq.${tripId}`,
-    enabled: pendingCount === 0,
-  })
+  // Enquanto houver embarque na fila local, NÃO recarregamos: o servidor ainda
+  // não sabe do último toque e a tela "voltaria atrás".
+  useAutoRefresh({ enabled: pendingCount === 0 })
 
   const active = passengers.filter((p) => statusOf(p.id, p.boarding_status) !== 'cancelled')
   const boarded = active.filter((p) => statusOf(p.id, p.boarding_status) === 'boarded').length
@@ -76,6 +84,25 @@ export function CheckinList({
         </div>
 
         <Progress value={progress} className="h-2" />
+
+        {failedCount > 0 && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs"
+          >
+            <span className="flex min-w-0 items-center gap-1.5 text-destructive">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate">
+                {failedCount === 1
+                  ? `1 embarque não foi aceito${lastFailure ? `: ${lastFailure}` : '.'}`
+                  : `${failedCount} embarques não foram aceitos.`}
+              </span>
+            </span>
+            <Button variant="ghost" size="sm" className="h-7 shrink-0 text-xs" onClick={discardFailed}>
+              Descartar
+            </Button>
+          </div>
+        )}
       </div>
 
       <ul className="space-y-2">

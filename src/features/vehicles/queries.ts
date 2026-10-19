@@ -1,49 +1,47 @@
 import 'server-only'
 
-import { paginate, rangeOf, type ListParams, type Paginated } from '@/core/pagination'
-import { createClient } from '@/lib/supabase/server'
+import { and, asc, desc, eq, isNull, or, type SQL } from 'drizzle-orm'
+import type { ListParams, Paginated } from '@/core/pagination'
+import { db } from '@/db'
+import { contains, listPage } from '@/db/helpers'
+import { vehicles } from '@/db/schema'
 import type { Tables } from '@/types/database.types'
 
 export type Vehicle = Tables<'vehicles'>
 
 export const VEHICLE_SORTS = ['plate', 'model', 'capacity', 'created_at'] as const
+type VehicleSort = (typeof VEHICLE_SORTS)[number]
 
 export async function listVehicles(params: ListParams): Promise<Paginated<Vehicle>> {
-  const supabase = await createClient()
-
-  let query = supabase.from('vehicles').select('*', { count: 'exact' }).is('deleted_at', null)
+  const conditions: (SQL | undefined)[] = [isNull(vehicles.deleted_at)]
 
   if (params.search) {
-    const term = params.search.replace(/[%,()]/g, '')
-    query = query.or(
-      `plate.ilike.%${term}%,brand.ilike.%${term}%,model.ilike.%${term}%`,
+    conditions.push(
+      or(
+        contains(vehicles.plate, params.search),
+        contains(vehicles.brand, params.search),
+        contains(vehicles.model, params.search),
+      ),
     )
   }
 
-  if (params.filters.status === 'active') query = query.eq('is_active', true)
-  if (params.filters.status === 'inactive') query = query.eq('is_active', false)
+  if (params.filters.status === 'active') conditions.push(eq(vehicles.is_active, true))
+  if (params.filters.status === 'inactive') conditions.push(eq(vehicles.is_active, false))
 
-  query = params.sort
-    ? query.order(params.sort, { ascending: params.dir === 'asc' })
-    : query.order('plate', { ascending: true })
+  const where = and(...conditions)
+  const sort = params.sort as VehicleSort | null
+  const order = sort ? (params.dir === 'asc' ? asc(vehicles[sort]) : desc(vehicles[sort])) : asc(vehicles.plate)
 
-  const [from, to] = rangeOf(params)
-  const { data, count, error } = await query.range(from, to)
-
-  if (error) throw error
-  return paginate(data ?? [], count ?? 0, params)
+  return listPage(params, vehicles, where, (limit, offset) =>
+    db.select().from(vehicles).where(where).orderBy(order, asc(vehicles.id)).limit(limit).offset(offset),
+  )
 }
 
 /** Veículos disponíveis para vincular a uma viagem. */
 export async function listActiveVehicles(): Promise<Vehicle[]> {
-  const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('vehicles')
-    .select('*')
-    .is('deleted_at', null)
-    .eq('is_active', true)
-    .order('plate')
-
-  if (error) throw error
-  return data
+  return db
+    .select()
+    .from(vehicles)
+    .where(and(isNull(vehicles.deleted_at), eq(vehicles.is_active, true)))
+    .orderBy(asc(vehicles.plate))
 }

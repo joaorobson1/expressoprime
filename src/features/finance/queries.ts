@@ -1,13 +1,26 @@
 import 'server-only'
 
-import { paginate, rangeOf, type ListParams, type Paginated } from '@/core/pagination'
-import { createClient } from '@/lib/supabase/server'
+import { and, asc, desc, eq, getTableColumns, gte, isNull, lte, sql, type SQL } from 'drizzle-orm'
+import { z } from 'zod'
+import type { ListParams, Paginated } from '@/core/pagination'
+import { db } from '@/db'
+import { containsUnaccent, listPage } from '@/db/helpers'
+import {
+  categories,
+  transactions,
+  vDashboardAdmin,
+  vFinancialByCategory,
+  vFinancialMonthly,
+  vTripDetails,
+} from '@/db/schema'
+import { todayISO } from '@/lib/formatters'
 import type { Tables, Views } from '@/types/database.types'
 import { transactionTypeSchema } from './schemas'
 
 export type Category = Tables<'categories'>
 export type MonthlyPoint = Views<'v_financial_monthly'>
 export type CategoryPoint = Views<'v_financial_by_category'>
+export type FinanceSummary = Views<'v_dashboard_admin'>
 
 /** Lançamento com o nome/cor da categoria já resolvidos. */
 export interface TransactionRow extends Tables<'transactions'> {
@@ -16,118 +29,109 @@ export interface TransactionRow extends Tables<'transactions'> {
 }
 
 export const TRANSACTION_SORTS = ['occurred_on', 'amount', 'description'] as const
+type TransactionSort = (typeof TRANSACTION_SORTS)[number]
 
-export async function listCategories(): Promise<Category[]> {
-  const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('categories')
-    .select('*')
-    .order('type')
-    .order('name')
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+const uuid = z.uuid()
 
-  if (error) throw error
-  return data
+/**
+ * 1º dia do mês, `monthsAgo` meses atrás, contado a partir de HOJE EM BRASÍLIA.
+ *
+ * Aritmética em "ano*12 + mês" — nada de `Date.setMonth`: em 31/03, voltar um
+ * mês com setMonth dava "31/02" = 03/03, e o gráfico perdia fevereiro.
+ */
+export function monthStartISO(monthsAgo = 0): string {
+  const [y, m] = todayISO().split('-').map(Number) as [number, number]
+  const index = y * 12 + (m - 1) - monthsAgo
+  const year = Math.floor(index / 12)
+  const month = (index % 12) + 1
+  return `${year}-${String(month).padStart(2, '0')}-01`
 }
 
-export async function listTransactions(
-  params: ListParams,
-): Promise<Paginated<TransactionRow>> {
-  const supabase = await createClient()
+export async function listCategories(): Promise<Category[]> {
+  return db.select().from(categories).orderBy(asc(categories.type), asc(categories.name))
+}
 
-  let query = supabase
-    .from('transactions')
-    .select('*', { count: 'exact' })
-    .is('deleted_at', null)
+export async function listTransactions(params: ListParams): Promise<Paginated<TransactionRow>> {
+  const conditions: (SQL | undefined)[] = [isNull(transactions.deleted_at)]
 
-  if (params.search) {
-    const term = params.search.replace(/[%,()]/g, '')
-    query = query.ilike('description', `%${term}%`)
-  }
+  if (params.search) conditions.push(containsUnaccent(transactions.description, params.search))
 
   const type = transactionTypeSchema.safeParse(params.filters.type)
-  if (type.success) query = query.eq('type', type.data)
+  if (type.success) conditions.push(eq(transactions.type, type.data))
 
-  if (params.filters.category) query = query.eq('category_id', params.filters.category)
-  if (params.filters.from) query = query.gte('occurred_on', params.filters.from)
-  if (params.filters.to) query = query.lte('occurred_on', params.filters.to)
+  // Valor inválido na URL não pode virar erro de cast no Postgres.
+  const category = uuid.safeParse(params.filters.category)
+  if (category.success) conditions.push(eq(transactions.category_id, category.data))
 
-  query = params.sort
-    ? query.order(params.sort, { ascending: params.dir === 'asc' })
-    : query.order('occurred_on', { ascending: false }).order('created_at', { ascending: false })
+  if (params.filters.from && DATE_ONLY.test(params.filters.from)) {
+    conditions.push(gte(transactions.occurred_on, params.filters.from))
+  }
+  if (params.filters.to && DATE_ONLY.test(params.filters.to)) {
+    conditions.push(lte(transactions.occurred_on, params.filters.to))
+  }
 
-  const [from, to] = rangeOf(params)
-  const { data, count, error } = await query.range(from, to)
+  const where = and(...conditions)
 
-  if (error) throw error
+  const sort = params.sort as TransactionSort | null
+  const order = sort
+    ? [params.dir === 'asc' ? asc(transactions[sort]) : desc(transactions[sort])]
+    : [desc(transactions.occurred_on), desc(transactions.created_at)]
 
-  // Resolvemos a categoria em memória: são ~13 registros, um join embutido do
-  // PostgREST custaria mais do que este Map.
-  const categories = await listCategories()
-  const byId = new Map(categories.map((c) => [c.id, c]))
-
-  const rows: TransactionRow[] = (data ?? []).map((t) => ({
-    ...t,
-    category_name: byId.get(t.category_id)?.name ?? '—',
-    category_color: byId.get(t.category_id)?.color ?? '#64748b',
-  }))
-
-  return paginate(rows, count ?? 0, params)
+  return listPage(params, transactions, where, (limit, offset) =>
+    db
+      .select({
+        ...getTableColumns(transactions),
+        category_name: sql<string>`coalesce(${categories.name}, '—')`,
+        category_color: sql<string>`coalesce(${categories.color}, '#64748b')`,
+      })
+      .from(transactions)
+      .leftJoin(categories, eq(categories.id, transactions.category_id))
+      .where(where)
+      .orderBy(...order, asc(transactions.id))
+      .limit(limit)
+      .offset(offset),
+  )
 }
 
 /** Série mensal (receita, despesa, lucro) para o gráfico de barras. */
 export async function getMonthlySeries(months = 6): Promise<MonthlyPoint[]> {
-  const supabase = await createClient()
-
-  const since = new Date()
-  since.setMonth(since.getMonth() - (months - 1))
-  since.setDate(1)
-
-  const { data, error } = await supabase
-    .from('v_financial_monthly')
-    .select('*')
-    .gte('month', since.toISOString().slice(0, 10))
-    .order('month', { ascending: true })
-
-  if (error) throw error
-  return data
+  return db
+    .select()
+    .from(vFinancialMonthly)
+    .where(gte(vFinancialMonthly.month, monthStartISO(months - 1)))
+    .orderBy(asc(vFinancialMonthly.month))
 }
 
 /** Composição das despesas do mês corrente (gráfico de rosca). */
 export async function getExpenseBreakdown(): Promise<CategoryPoint[]> {
-  const supabase = await createClient()
-
-  const monthStart = new Date()
-  monthStart.setDate(1)
-
-  const { data, error } = await supabase
-    .from('v_financial_by_category')
-    .select('*')
-    .eq('type', 'expense')
-    .gte('month', monthStart.toISOString().slice(0, 10))
-    .order('total', { ascending: false })
-
-  if (error) throw error
-  return data
+  return db
+    .select()
+    .from(vFinancialByCategory)
+    .where(
+      and(
+        eq(vFinancialByCategory.type, 'expense'),
+        eq(vFinancialByCategory.month, monthStartISO(0)),
+      ),
+    )
+    .orderBy(desc(vFinancialByCategory.total))
 }
 
-export async function getFinanceSummary() {
-  const supabase = await createClient()
-  const { data, error } = await supabase.from('v_dashboard_admin').select('*').single()
-
-  if (error) throw error
-  return data
+export async function getFinanceSummary(): Promise<FinanceSummary> {
+  const [row] = await db.select().from(vDashboardAdmin)
+  return row!
 }
 
 /** Viagens recentes — para vincular uma despesa (combustível, pedágio) a uma delas. */
 export async function listRecentTripsForSelect(limit = 50) {
-  const supabase = await createClient()
-
-  const { data, error } = await supabase
-    .from('v_trip_details')
-    .select('id, code, route_name, departure_at')
-    .order('departure_at', { ascending: false })
+  return db
+    .select({
+      id: vTripDetails.id,
+      code: vTripDetails.code,
+      route_name: vTripDetails.route_name,
+      departure_at: vTripDetails.departure_at,
+    })
+    .from(vTripDetails)
+    .orderBy(desc(vTripDetails.departure_at))
     .limit(limit)
-
-  if (error) throw error
-  return data
 }

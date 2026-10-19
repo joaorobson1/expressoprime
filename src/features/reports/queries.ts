@@ -1,8 +1,12 @@
 import 'server-only'
 
+import { and, asc, eq, getTableColumns, gte, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import { z } from 'zod'
 import { BOARDING_STATUS, PAYMENT_METHOD, TRIP_STATUS } from '@/core/constants'
-import { createClient } from '@/lib/supabase/server'
-import { formatDate } from '@/lib/formatters'
+import { db } from '@/db'
+import { categories, transactions, vTripDetails, vTripPassengerDetails } from '@/db/schema'
+import { endOfDayISO, formatCurrency, formatDate, startOfDayISO } from '@/lib/formatters'
 import type { Report, ReportParams } from './types'
 import { REPORT_TYPES } from './types'
 
@@ -10,61 +14,72 @@ import { REPORT_TYPES } from './types'
 /*                              Coleta dos dados                               */
 /* -------------------------------------------------------------------------- */
 
-async function fetchTrips(params: ReportParams) {
-  const supabase = await createClient()
+const uuid = z.uuid()
 
-  let query = supabase
-    .from('v_trip_details')
-    .select('*')
-    .gte('departure_at', `${params.from}T00:00:00`)
-    .lte('departure_at', `${params.to}T23:59:59`)
-    .order('departure_at', { ascending: true })
-
-  if (params.driver) query = query.eq('driver_id', params.driver)
-  if (params.vehicle) query = query.eq('vehicle_id', params.vehicle)
-  if (params.route) query = query.eq('route_id', params.route)
-  if (params.trip) query = query.eq('id', params.trip)
-
-  const { data, error } = await query
-  if (error) throw error
-  return data
+/**
+ * Filtro por id vindo da URL. Um valor que não é UUID não pode virar erro de
+ * cast no Postgres (500) nem ser ignorado (o relatório sairia SEM o filtro que
+ * a pessoa pediu): vira "nenhuma linha".
+ */
+function idFilter(column: AnyPgColumn, value: string | undefined): SQL | undefined {
+  if (!value) return undefined
+  return uuid.safeParse(value).success ? eq(column, value) : sql`false`
 }
 
-async function fetchTripPassengers(tripIds: string[]) {
-  if (tripIds.length === 0) return []
+/** O recorte de viagens do relatório — reaproveitado como subconsulta. */
+function tripsWhere(params: ReportParams): SQL | undefined {
+  return and(
+    gte(vTripDetails.departure_at, startOfDayISO(params.from)),
+    lte(vTripDetails.departure_at, endOfDayISO(params.to)),
+    idFilter(vTripDetails.driver_id, params.driver),
+    idFilter(vTripDetails.vehicle_id, params.vehicle),
+    idFilter(vTripDetails.route_id, params.route),
+    idFilter(vTripDetails.id, params.trip),
+  )
+}
 
-  const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('v_trip_passenger_details')
-    .select('*')
-    .in('trip_id', tripIds)
+async function fetchTrips(params: ReportParams) {
+  return db
+    .select()
+    .from(vTripDetails)
+    .where(tripsWhere(params))
+    .orderBy(asc(vTripDetails.departure_at), asc(vTripDetails.id))
+}
 
-  if (error) throw error
-  return data
+/**
+ * Passageiros das viagens do recorte, numa consulta só: o filtro de viagens vai
+ * como subconsulta (`trip_id in (select id …)`), sem trazer ids para a memória.
+ */
+async function fetchTripPassengers(params: ReportParams) {
+  return db
+    .select()
+    .from(vTripPassengerDetails)
+    .where(
+      inArray(
+        vTripPassengerDetails.trip_id,
+        db.select({ id: vTripDetails.id }).from(vTripDetails).where(tripsWhere(params)),
+      ),
+    )
+    .orderBy(asc(vTripPassengerDetails.full_name), asc(vTripPassengerDetails.id))
 }
 
 async function fetchTransactions(params: ReportParams) {
-  const supabase = await createClient()
-
-  let query = supabase
-    .from('transactions')
-    .select('*')
-    .is('deleted_at', null)
-    .gte('occurred_on', params.from)
-    .lte('occurred_on', params.to)
-    .order('occurred_on', { ascending: true })
-
-  if (params.trip) query = query.eq('trip_id', params.trip)
-
-  const [{ data, error }, categories] = await Promise.all([
-    query,
-    supabase.from('categories').select('id, name'),
-  ])
-
-  if (error) throw error
-
-  const names = new Map((categories.data ?? []).map((c) => [c.id, c.name]))
-  return (data ?? []).map((t) => ({ ...t, category_name: names.get(t.category_id) ?? '—' }))
+  return db
+    .select({
+      ...getTableColumns(transactions),
+      category_name: sql<string>`coalesce(${categories.name}, '—')`,
+    })
+    .from(transactions)
+    .leftJoin(categories, eq(categories.id, transactions.category_id))
+    .where(
+      and(
+        isNull(transactions.deleted_at),
+        gte(transactions.occurred_on, params.from),
+        lte(transactions.occurred_on, params.to),
+        idFilter(transactions.trip_id, params.trip),
+      ),
+    )
+    .orderBy(asc(transactions.occurred_on), asc(transactions.id))
 }
 
 /* -------------------------------------------------------------------------- */
@@ -99,7 +114,7 @@ export async function buildReport(params: ReportParams): Promise<Report> {
 
     return {
       ...base,
-      subtitle: `${base.subtitle} · Lucro: ${(income - expense).toFixed(2)}`,
+      subtitle: `${base.subtitle} · Lucro: ${formatCurrency(income - expense)}`,
       columns: [
         { key: 'occurred_on', label: 'Data', format: 'date' },
         { key: 'description', label: 'Descrição', width: 2.4 },
@@ -125,7 +140,6 @@ export async function buildReport(params: ReportParams): Promise<Report> {
   }
 
   const trips = await fetchTrips(params)
-  const tripIds = trips.map((t) => t.id)
 
   /* --------------------------------- Viagens ------------------------------- */
 
@@ -167,11 +181,14 @@ export async function buildReport(params: ReportParams): Promise<Report> {
   /* --------------------------- Lista de embarque --------------------------- */
 
   if (params.type === 'boarding') {
-    const passengers = await fetchTripPassengers(tripIds)
+    const passengers = await fetchTripPassengers(params)
     const byTrip = new Map(trips.map((t) => [t.id, t]))
+    // Mesma ordem das viagens (partida), e por nome dentro de cada viagem.
+    const tripOrder = new Map(trips.map((t, index) => [t.id, index]))
 
     const rows = passengers
       .filter((p) => p.boarding_status !== 'cancelled')
+      .sort((a, b) => (tripOrder.get(a.trip_id) ?? 0) - (tripOrder.get(b.trip_id) ?? 0))
       .map((p) => {
         const trip = byTrip.get(p.trip_id)
         return {
@@ -290,7 +307,7 @@ export async function buildReport(params: ReportParams): Promise<Report> {
 
   /* --------------------- Agregações: cidade / passageiro -------------------- */
 
-  const passengers = await fetchTripPassengers(tripIds)
+  const passengers = await fetchTripPassengers(params)
   const active = passengers.filter((p) => p.boarding_status !== 'cancelled')
 
   if (params.type === 'cities') {

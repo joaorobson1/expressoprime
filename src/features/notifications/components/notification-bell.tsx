@@ -3,72 +3,56 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck } from 'lucide-react'
 import Link from 'next/link'
-import { useEffect, useState, useTransition } from 'react'
+import { useState, useTransition } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { formatTimeAgo } from '@/lib/formatters'
-import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
-import { markAllNotificationsRead, markNotificationRead } from '../actions'
+import { listMyNotifications, markAllNotificationsRead, markNotificationRead } from '../actions'
+
+/** Intervalo de consulta com a aba visível (substitui o antigo Realtime). */
+const POLL_MS = 30_000
 
 /**
  * Sino de notificações.
  *
- * Assina o Realtime da própria caixa: a viagem atribuída pelo admin aparece no
- * celular do motorista sem ele precisar recarregar nada. A RLS garante que o
- * canal só entregue as notificações dele.
+ * Consulta a própria caixa por Server Action — o servidor filtra pela sessão,
+ * então `userId` aqui só separa o cache entre contas. Atualiza ao abrir o
+ * popover e a cada 30s com a aba visível (o React Query pausa o intervalo em
+ * segundo plano), e ao voltar para a aba.
  */
 export function NotificationBell({ userId }: { userId: string }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [, startTransition] = useTransition()
 
-  const { data: notifications = [] } = useQuery({
-    queryKey: ['notifications', userId],
+  const queryKey = ['notifications', userId]
+
+  const { data: notifications = [], refetch } = useQuery({
+    queryKey,
     queryFn: async () => {
-      const supabase = createClient()
-      const { data, error } = await supabase
-        .from('notifications')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(20)
-
-      if (error) throw error
-      return data
+      const result = await listMyNotifications()
+      if (!result.ok) throw new Error(result.error)
+      return result.data
     },
-    refetchInterval: 60_000,
+    refetchInterval: POLL_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   })
-
-  useEffect(() => {
-    const supabase = createClient()
-    const channel = supabase
-      .channel(`notifications:${userId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'notifications',
-          filter: `user_id=eq.${userId}`,
-        },
-        () => queryClient.invalidateQueries({ queryKey: ['notifications', userId] }),
-      )
-      .subscribe()
-
-    return () => {
-      void supabase.removeChannel(channel)
-    }
-  }, [userId, queryClient])
 
   const unread = notifications.filter((n) => !n.read_at)
 
-  const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ['notifications', userId] })
+  const invalidate = () => queryClient.invalidateQueries({ queryKey })
+
+  const onOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (next) void refetch()
+  }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon" className="relative" aria-label="Notificações">
           <Bell className="size-4" aria-hidden />

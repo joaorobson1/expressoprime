@@ -14,7 +14,7 @@ function makeQueryClient() {
         gcTime: 10 * 60_000,
         refetchOnWindowFocus: true,
         retry: (failureCount, error) => {
-          // Erro de permissão (RLS) não melhora com retry — só gera ruído.
+          // Erro de permissão não melhora com retry — só gera ruído.
           const code = (error as { code?: string })?.code
           if (code === '42501' || code === 'PGRST301') return false
           return failureCount < 2

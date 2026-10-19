@@ -10,7 +10,8 @@ import { fail, ok, type ActionResult } from './result'
  * Fábrica de Server Actions.
  *
  * Padroniza os três passos que TODA action precisa executar, na ordem certa:
- *   1. autorizar (a RLS é a barreira final; esta é a primeira)
+ *   1. autorizar — o navegador não fala com o banco, então esta é A barreira
+ *      (ações do motorista ainda conferem a posse da viagem no handler)
  *   2. validar a entrada com Zod — o MESMO schema usado pelo formulário
  *   3. traduzir qualquer erro numa mensagem exibível
  *

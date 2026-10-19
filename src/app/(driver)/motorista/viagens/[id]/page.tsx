@@ -8,7 +8,8 @@ import { Separator } from '@/components/ui/separator'
 import { OPEN_TRIP_STATUSES, ROUTES } from '@/core/constants'
 import { AddPassengerDialog } from '@/features/trips/components/add-passenger-dialog'
 import { TripStatusSelect } from '@/features/trips/components/trip-status-select'
-import { getTrip, listTripPassengers } from '@/features/trips/queries'
+import { requireDriver } from '@/features/auth/queries'
+import { getDriverTrip, listDriverTripPassengers } from '@/features/trips/queries'
 import {
   formatCurrency,
   formatDateTime,
@@ -18,7 +19,8 @@ import {
 } from '@/lib/formatters'
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
-  const trip = await getTrip((await params).id)
+  const { driverId } = await requireDriver()
+  const trip = await getDriverTrip((await params).id, driverId)
   return { title: trip ? trip.route_name : 'Viagem' }
 }
 
@@ -28,13 +30,14 @@ export default async function DriverTripPage({
   params: Promise<{ id: string }>
 }) {
   const { id } = await params
+  const { driverId } = await requireDriver()
 
-  // A RLS garante que uma viagem de outro motorista simplesmente não existe
-  // para ele — o `notFound()` cobre os dois casos com a mesma resposta.
-  const trip = await getTrip(id)
+  // Viagem de outro motorista "não existe" para ele — o `notFound()` cobre
+  // os dois casos com a mesma resposta (não revela que o id é válido).
+  const trip = await getDriverTrip(id, driverId)
   if (!trip) notFound()
 
-  const passengers = await listTripPassengers(id)
+  const passengers = await listDriverTripPassengers(id, driverId)
   const active = passengers.filter((p) => p.boarding_status !== 'cancelled')
   const isOpen = OPEN_TRIP_STATUSES.includes(trip.status)
 
@@ -60,7 +63,7 @@ export default async function DriverTripPage({
           <StatusBadge kind="trip" status={trip.status} />
         </div>
 
-        <TripStatusSelect tripId={trip.id} status={trip.status} className="w-full" />
+        <TripStatusSelect tripId={trip.id} status={trip.status} mode="driver" className="w-full" />
       </div>
 
       <Card className="gap-0 py-0">
@@ -108,7 +111,7 @@ export default async function DriverTripPage({
 
           <AddPassengerDialog
             tripId={trip.id}
-            defaultPrice={0}
+            defaultPrice={trip.route_default_price}
             seatsAvailable={trip.seats_available}
             variant="driver"
           />

@@ -1,17 +1,19 @@
 import { Bus } from 'lucide-react'
 import { EmptyState } from '@/components/shared/empty-state'
+import { OPEN_TRIP_STATUSES } from '@/core/constants'
+import { requireDriver } from '@/features/auth/queries'
 import { DriverTripCard } from '@/features/trips/components/driver-trip-card'
 import { listDriverTrips } from '@/features/trips/queries'
 
 export const metadata = { title: 'Minhas viagens' }
 
 export default async function DriverTripsPage() {
-  // A RLS já restringe às viagens deste motorista — a query não precisa filtrar.
-  const trips = await listDriverTrips()
+  // Sem RLS: o filtro por motorista é explícito na query.
+  const { driverId } = await requireDriver()
+  const trips = await listDriverTrips(driverId)
 
-  const open = trips.filter((t) =>
-    ['scheduled', 'boarding', 'in_progress'].includes(t.status),
-  )
+  // Em aberto: da mais próxima para a mais distante (a lista vem da mais nova).
+  const open = trips.filter((t) => OPEN_TRIP_STATUSES.includes(t.status)).reverse()
   const done = trips.filter((t) => ['completed', 'cancelled'].includes(t.status))
 
   return (

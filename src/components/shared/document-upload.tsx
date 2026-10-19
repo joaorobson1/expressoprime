@@ -3,23 +3,28 @@
 import { Eye, FileText, Loader2, Trash2, Upload } from 'lucide-react'
 import { useRef, useState, useTransition } from 'react'
 import { toast } from 'sonner'
+import { upload } from '@vercel/blob/client'
 import { Button } from '@/components/ui/button'
 import type { STORAGE_BUCKETS } from '@/core/constants'
-import { getDocumentUrl } from '@/features/storage/actions'
-import { createClient } from '@/lib/supabase/client'
 
 type Bucket = (typeof STORAGE_BUCKETS)[keyof typeof STORAGE_BUCKETS]
 
 const MAX_BYTES = 10 * 1024 * 1024
-const ACCEPTED = 'image/jpeg,image/png,image/webp,application/pdf'
+const TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+const EXTENSION: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+}
 
 /**
  * Upload de documento.
  *
- * O arquivo vai DIRETO do navegador para o Supabase Storage — não passa pelo
- * servidor do Next. Isso evita o limite de corpo da Server Action, não ocupa a
- * memória da função serverless e faz o upload de uma foto de 8 MB terminar em
- * uma viagem de rede em vez de duas.
+ * O arquivo vai DIRETO do navegador para o Vercel Blob (privado) — não passa
+ * pelo servidor do Next, cujo limite de corpo é 4,5 MB. O servidor só emite o
+ * token, depois de conferir se a pessoa pode gravar naquela pasta
+ * (/api/files/upload).
  *
  * A Server Action só grava o CAMINHO no registro, depois que o arquivo já subiu.
  */
@@ -48,45 +53,44 @@ export function DocumentUpload({
       toast.error('Arquivo acima de 10 MB.')
       return
     }
-
-    setUploading(true)
-
-    const extension = file.name.split('.').pop()?.toLowerCase() ?? 'bin'
-    // Nome novo a cada upload: reaproveitar o nome faria o CDN servir a versão
-    // antiga em cache, e o usuário juraria que o upload não funcionou.
-    const path = `${folder}/${crypto.randomUUID()}.${extension}`
-
-    const supabase = createClient()
-    const { error } = await supabase.storage.from(bucket).upload(path, file, {
-      cacheControl: '3600',
-      upsert: false,
-    })
-
-    setUploading(false)
-
-    if (error) {
-      toast.error('Falha no upload. Verifique a conexão e tente de novo.')
+    // A extensão sai do TIPO real do arquivo, não do nome (que o usuário escolhe).
+    const extension = EXTENSION[file.type]
+    if (!extension) {
+      toast.error('Envie uma foto (JPG, PNG, WebP) ou um PDF.')
       return
     }
 
+    setUploading(true)
+    let pathname: string
+    try {
+      // O Blob acrescenta um sufixo aleatório: nome novo a cada upload, sem
+      // risco de servir uma versão antiga em cache.
+      const blob = await upload(`${bucket}/${folder}/documento.${extension}`, file, {
+        access: 'private',
+        handleUploadUrl: '/api/files/upload',
+        contentType: file.type,
+      })
+      pathname = blob.pathname
+    } catch {
+      toast.error('Falha no upload. Verifique a conexão e tente de novo.')
+      return
+    } finally {
+      setUploading(false)
+    }
+
     startTransition(async () => {
-      await onUploaded(path)
-      toast.success('Documento anexado.')
+      try {
+        await onUploaded(pathname)
+      } catch {
+        toast.error('O arquivo subiu, mas não foi possível vinculá-lo. Tente de novo.')
+      }
     })
   }
 
   function openDocument() {
     if (!currentPath) return
-
-    startTransition(async () => {
-      const result = await getDocumentUrl({ bucket, path: currentPath })
-
-      if (result.ok) {
-        window.open(result.data.url, '_blank', 'noopener')
-      } else {
-        toast.error(result.error)
-      }
-    })
+    // A rota confere a permissão a cada abertura; o link do Blob nunca chega ao navegador.
+    window.open(`/api/files?path=${encodeURIComponent(currentPath)}`, '_blank', 'noopener')
   }
 
   const busy = uploading || isPending
@@ -155,7 +159,7 @@ export function DocumentUpload({
       <input
         ref={inputRef}
         type="file"
-        accept={ACCEPTED}
+        accept={TYPES.join(',')}
         className="hidden"
         onChange={(event) => {
           const file = event.target.files?.[0]

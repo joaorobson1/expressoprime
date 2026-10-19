@@ -6,6 +6,7 @@ import { EmptyState } from '@/components/shared/empty-state'
 import { PageHeader } from '@/components/shared/page-header'
 import { ROUTES, TRIP_STATUS_OPTIONS } from '@/core/constants'
 import { parseListParams } from '@/core/pagination'
+import { requireAdmin } from '@/features/auth/queries'
 import { listActiveDrivers } from '@/features/drivers/queries'
 import { listActiveRoutes } from '@/features/routes/queries'
 import { tripColumns } from '@/features/trips/components/trip-columns'
@@ -20,6 +21,9 @@ export default async function TripsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
+  // O layout já checa, mas a barreira fica junto dos dados.
+  await requireAdmin()
+
   const params = parseListParams(await searchParams, {
     allowedSorts: [...TRIP_SORTS],
     filterKeys: ['status', 'driver', 'from', 'to'],

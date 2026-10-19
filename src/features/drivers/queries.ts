@@ -1,47 +1,62 @@
 import 'server-only'
 
-import { paginate, rangeOf, type ListParams, type Paginated } from '@/core/pagination'
-import { createClient } from '@/lib/supabase/server'
+import { and, asc, desc, eq, or, type SQL } from 'drizzle-orm'
+import type { ListParams, Paginated } from '@/core/pagination'
+import { db } from '@/db'
+import { contains, containsUnaccent, listPage } from '@/db/helpers'
+import { vDriverDetails } from '@/db/schema'
+import { onlyDigits } from '@/lib/formatters'
 import type { Views } from '@/types/database.types'
 
 export type Driver = Views<'v_driver_details'>
 
 export const DRIVER_SORTS = ['full_name', 'cnh_expires_at', 'created_at'] as const
+type DriverSort = (typeof DRIVER_SORTS)[number]
+
+// A view `v_driver_details` já exclui motoristas com `deleted_at`.
 
 export async function listDrivers(params: ListParams): Promise<Paginated<Driver>> {
-  const supabase = await createClient()
-
-  let query = supabase.from('v_driver_details').select('*', { count: 'exact' })
+  const conditions: (SQL | undefined)[] = []
 
   if (params.search) {
-    const term = params.search.replace(/[%,()]/g, '')
-    query = query.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,cpf.ilike.%${term}%`)
+    const digits = onlyDigits(params.search)
+    conditions.push(
+      or(
+        containsUnaccent(vDriverDetails.full_name, params.search),
+        contains(vDriverDetails.email, params.search),
+        digits.length >= 3 ? contains(vDriverDetails.cpf, digits) : undefined,
+      ),
+    )
   }
 
-  if (params.filters.status === 'active') query = query.eq('is_active', true)
-  if (params.filters.status === 'inactive') query = query.eq('is_active', false)
-  if (params.filters.status === 'cnh') query = query.eq('cnh_expired', true)
+  if (params.filters.status === 'active') conditions.push(eq(vDriverDetails.is_active, true))
+  if (params.filters.status === 'inactive') conditions.push(eq(vDriverDetails.is_active, false))
+  if (params.filters.status === 'cnh') conditions.push(eq(vDriverDetails.cnh_expired, true))
 
-  query = params.sort
-    ? query.order(params.sort, { ascending: params.dir === 'asc' })
-    : query.order('full_name', { ascending: true })
+  const where = and(...conditions)
+  const sort = params.sort as DriverSort | null
+  const order = sort
+    ? params.dir === 'asc'
+      ? asc(vDriverDetails[sort])
+      : desc(vDriverDetails[sort])
+    : asc(vDriverDetails.full_name)
 
-  const [from, to] = rangeOf(params)
-  const { data, count, error } = await query.range(from, to)
-
-  if (error) throw error
-  return paginate(data ?? [], count ?? 0, params)
+  return listPage(params, vDriverDetails, where, (limit, offset) =>
+    db
+      .select()
+      .from(vDriverDetails)
+      .where(where)
+      .orderBy(order, asc(vDriverDetails.id))
+      .limit(limit)
+      .offset(offset),
+  )
 }
 
 /** Motoristas que podem receber uma viagem. */
 export async function listActiveDrivers(): Promise<Driver[]> {
-  const supabase = await createClient()
-  const { data, error } = await supabase
-    .from('v_driver_details')
-    .select('*')
-    .eq('is_active', true)
-    .order('full_name')
-
-  if (error) throw error
-  return data
+  return db
+    .select()
+    .from(vDriverDetails)
+    .where(eq(vDriverDetails.is_active, true))
+    .orderBy(asc(vDriverDetails.full_name))
 }

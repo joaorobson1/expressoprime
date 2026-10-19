@@ -39,7 +39,7 @@ export function parseListParams(
   const search = (first(raw.q) ?? '').trim()
 
   // Só aceitamos colunas conhecidas: `sort` vai direto para o `order()` do
-  // PostgREST, e um valor arbitrário viraria erro de query (ou pior).
+  // ORDER BY, e um valor arbitrário viraria erro de query (ou pior).
   const sortRaw = first(raw.sort) ?? null
   const sort = sortRaw && allowedSorts.includes(sortRaw) ? sortRaw : null
   const dir = first(raw.dir) === 'asc' ? 'asc' : 'desc'
@@ -52,12 +52,6 @@ export function parseListParams(
 
   return { page, perPage, search, sort, dir, filters }
 }
-
-/** Intervalo `range()` do PostgREST (base 0, inclusivo nas duas pontas). */
-export const rangeOf = ({ page, perPage }: ListParams): [number, number] => [
-  (page - 1) * perPage,
-  page * perPage - 1,
-]
 
 export function paginate<T>(rows: T[], total: number, params: ListParams): Paginated<T> {
   return {

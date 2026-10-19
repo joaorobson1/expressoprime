@@ -12,11 +12,18 @@ import { DRIVER_NAV } from './nav-config'
 export function DriverBottomNav() {
   const pathname = usePathname()
 
+  // Ativa só a aba MAIS ESPECÍFICA que casa com a URL: "/motorista/viagens/x"
+  // casa com "/motorista" e "/motorista/viagens" — vence a segunda. Sem isso a
+  // aba "Início" (prefixo de todas) ficava acesa em todas as telas.
+  const activeHref = DRIVER_NAV.map((item) => item.href)
+    .filter((href) => pathname === href || pathname.startsWith(`${href}/`))
+    .sort((a, b) => b.length - a.length)[0]
+
   return (
     <nav className="sticky bottom-0 z-30 border-t bg-background/95 pb-safe backdrop-blur-sm">
       <ul className="mx-auto flex max-w-lg">
         {DRIVER_NAV.map((item) => {
-          const active = pathname === item.href || pathname.startsWith(`${item.href}/`)
+          const active = item.href === activeHref
 
           return (
             <li key={item.href} className="flex-1">

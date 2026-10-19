@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { useTableParams } from '@/hooks/use-table-params'
 
 /**
- * Cabeçalho ordenável. A ordenação acontece no banco (PostgREST `order()`),
+ * Cabeçalho ordenável. A ordenação acontece no banco (ORDER BY),
  * não no cliente — ordenar 20 linhas da página atual daria a impressão errada
  * de estar ordenando a tabela inteira.
  */

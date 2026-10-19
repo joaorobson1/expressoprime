@@ -1,17 +1,18 @@
 import { z } from 'zod'
+import { localDateTimeToISO } from '@/lib/formatters'
 import { moneySchema, optionalCpfSchema, optionalText, phoneSchema, requiredText, uuidSchema } from '@/lib/validators'
 
 /**
- * `<input type="datetime-local">` devolve "2026-07-13T07:30" — hora LOCAL, sem
- * fuso. `new Date(...)` interpreta como local e `toISOString()` converte para
- * UTC, que é o que o `timestamptz` espera. Fazer isso na borda evita o clássico
- * "a viagem das 07:00 aparece às 10:00".
+ * `<input type="datetime-local">` devolve "2026-07-13T07:30": hora de Brasília,
+ * sem fuso. O schema também roda na Server Action, e o servidor está em UTC:
+ * `new Date(v)` ali gravaria a partida 3 horas adiantada. Por isso a conversão
+ * fixa o fuso de Brasília explicitamente.
  */
 const departureSchema = z
   .string()
   .min(1, 'Informe a data e a hora da partida.')
   .refine((v) => !Number.isNaN(new Date(v).getTime()), 'Data e hora inválidas.')
-  .transform((v) => new Date(v).toISOString())
+  .transform(localDateTimeToISO)
 
 export const tripStatusSchema = z.enum([
   'scheduled',

@@ -6,17 +6,16 @@ import { buildReport } from '@/features/reports/queries'
 import { reportParamsSchema } from '@/features/reports/types'
 import { listActiveRoutes } from '@/features/routes/queries'
 import { listActiveVehicles } from '@/features/vehicles/queries'
+import { todayISO } from '@/lib/formatters'
 
 export const metadata = { title: 'Relatórios' }
 
 /** Padrão: o mês corrente — o recorte que o dono da empresa olha todo dia. */
 function defaultPeriod() {
-  const now = new Date()
-  const first = new Date(now.getFullYear(), now.getMonth(), 1)
-  return {
-    from: first.toISOString().slice(0, 10),
-    to: now.toISOString().slice(0, 10),
-  }
+  // Em Brasília: com toISOString() o servidor (UTC) virava o dia às 21h, e às
+  // 22h do dia 31 o período padrão era "01 a 01" do mês seguinte — vazio.
+  const today = todayISO()
+  return { from: `${today.slice(0, 8)}01`, to: today }
 }
 
 export default async function ReportsPage({
@@ -30,7 +29,7 @@ export default async function ReportsPage({
   const first = (value: string | string[] | undefined) =>
     Array.isArray(value) ? value[0] : value
 
-  const params = reportParamsSchema.parse({
+  const parsed = reportParamsSchema.safeParse({
     type: first(raw.type) ?? 'trips',
     from: first(raw.from) || period.from,
     to: first(raw.to) || period.to,
@@ -39,6 +38,8 @@ export default async function ReportsPage({
     route: first(raw.route),
     trip: first(raw.trip),
   })
+  // URL adulterada (tipo ou data inválidos): volta ao padrão em vez de quebrar a página.
+  const params = parsed.success ? parsed.data : { type: 'trips' as const, ...period }
 
   const [report, drivers, vehicles, routes] = await Promise.all([
     buildReport(params),

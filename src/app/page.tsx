@@ -1,9 +1,8 @@
 import { redirect } from 'next/navigation'
+import { getSessionUser, homeFor } from '@/features/auth/queries'
 
-/**
- * O middleware já redireciona "/" para a home do papel do usuário
- * (/dashboard ou /motorista). Esta página é apenas a rede de segurança.
- */
-export default function RootPage() {
-  redirect('/login')
+/** "/" leva cada papel à sua home: /dashboard (admin) ou /motorista. */
+export default async function RootPage() {
+  const user = await getSessionUser()
+  redirect(user ? homeFor(user.profile.role) : '/login')
 }

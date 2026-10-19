@@ -1,10 +1,13 @@
 'use server'
 
+import { and, count, eq, isNull, sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { action } from '@/core/action'
 import { ROUTES } from '@/core/constants'
 import { AppError, NotFoundError } from '@/core/errors'
-import { createClient } from '@/lib/supabase/server'
+import { withUser, type Tx } from '@/db'
+import { categories, transactions } from '@/db/schema'
+import type { TransactionType } from '@/types/database.types'
 import {
   categoryDeleteSchema,
   categorySchema,
@@ -22,21 +25,44 @@ import {
  * dessincronizaria o financeiro da lista de embarque — e ninguém entenderia por
  * que o faturamento não bate com as passagens vendidas.
  */
-async function assertNotAuto(id: string) {
-  const supabase = await createClient()
+async function assertNotAuto(tx: Tx, id: string) {
+  const [row] = await tx
+    .select({ is_auto: transactions.is_auto })
+    .from(transactions)
+    .where(and(eq(transactions.id, id), isNull(transactions.deleted_at)))
+    .for('update')
+    .limit(1)
 
-  const { data } = await supabase
-    .from('transactions')
-    .select('is_auto')
-    .eq('id', id)
-    .is('deleted_at', null)
-    .maybeSingle()
+  if (!row) throw new NotFoundError('Lançamento')
 
-  if (!data) throw new NotFoundError('Lançamento')
-
-  if (data.is_auto) {
+  if (row.is_auto) {
     throw new AppError(
       'Este lançamento vem de uma passagem vendida. Altere o valor pela viagem — o financeiro acompanha sozinho.',
+    )
+  }
+}
+
+/**
+ * A categoria precisa existir, ser do mesmo tipo do lançamento e não ser de
+ * sistema: "Passagens" lançada à mão contaria a receita em dobro (o trigger já
+ * a gera a partir da venda).
+ */
+async function assertCategoryUsable(tx: Tx, categoryId: string, type: TransactionType) {
+  const [category] = await tx
+    .select({ type: categories.type, is_system: categories.is_system })
+    .from(categories)
+    .where(eq(categories.id, categoryId))
+    .limit(1)
+
+  if (!category) throw new NotFoundError('Categoria')
+  if (category.is_system) {
+    throw new AppError('Esta categoria é preenchida automaticamente pelo sistema e não aceita lançamentos manuais.')
+  }
+  if (category.type !== type) {
+    throw new AppError(
+      type === 'income'
+        ? 'Escolha uma categoria de entrada para este lançamento.'
+        : 'Escolha uma categoria de saída para este lançamento.',
     )
   }
 }
@@ -55,13 +81,10 @@ export const createTransaction = action({
   role: 'admin',
   schema: transactionSchema,
   handler: async (input, { user }) => {
-    const supabase = await createClient()
-
-    const { error } = await supabase
-      .from('transactions')
-      .insert({ ...input, created_by: user.id })
-
-    if (error) throw error
+    await withUser(user.id, async (tx) => {
+      await assertCategoryUsable(tx, input.category_id, input.type)
+      await tx.insert(transactions).values({ ...input, is_auto: false, created_by: user.id })
+    })
 
     revalidateFinance()
   },
@@ -70,17 +93,18 @@ export const createTransaction = action({
 export const updateTransaction = action({
   role: 'admin',
   schema: transactionUpdateSchema,
-  handler: async ({ id, ...input }) => {
-    await assertNotAuto(id)
+  handler: async ({ id, ...input }, { user }) => {
+    await withUser(user.id, async (tx) => {
+      await assertNotAuto(tx, id)
+      await assertCategoryUsable(tx, input.category_id, input.type)
 
-    const supabase = await createClient()
-    const { error } = await supabase
-      .from('transactions')
-      .update(input)
-      .eq('id', id)
-      .is('deleted_at', null)
-
-    if (error) throw error
+      await tx
+        .update(transactions)
+        .set(input)
+        .where(
+          and(eq(transactions.id, id), isNull(transactions.deleted_at), eq(transactions.is_auto, false)),
+        )
+    })
 
     revalidateFinance()
   },
@@ -89,17 +113,17 @@ export const updateTransaction = action({
 export const deleteTransaction = action({
   role: 'admin',
   schema: transactionDeleteSchema,
-  handler: async ({ id }) => {
-    await assertNotAuto(id)
+  handler: async ({ id }, { user }) => {
+    await withUser(user.id, async (tx) => {
+      await assertNotAuto(tx, id)
 
-    const supabase = await createClient()
-    const { error } = await supabase
-      .from('transactions')
-      .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id)
-      .is('deleted_at', null)
-
-    if (error) throw error
+      await tx
+        .update(transactions)
+        .set({ deleted_at: sql`now()` })
+        .where(
+          and(eq(transactions.id, id), isNull(transactions.deleted_at), eq(transactions.is_auto, false)),
+        )
+    })
 
     revalidateFinance()
   },
@@ -109,13 +133,33 @@ export const deleteTransaction = action({
 /*                                 Categorias                                  */
 /* -------------------------------------------------------------------------- */
 
+async function getEditableCategory(tx: Tx, id: string, verb: 'alteradas' | 'excluídas') {
+  const [category] = await tx
+    .select({ is_system: categories.is_system })
+    .from(categories)
+    .where(eq(categories.id, id))
+    .limit(1)
+
+  if (!category) throw new NotFoundError('Categoria')
+
+  // "Passagens" é referenciada pelo NOME dentro do trigger de receita.
+  // Renomeá-la/excluí-la faria o trigger falhar em toda venda futura.
+  if (category.is_system) throw new AppError(`Categorias do sistema não podem ser ${verb}.`)
+}
+
 export const createCategory = action({
   role: 'admin',
   schema: categorySchema,
-  handler: async (input) => {
-    const supabase = await createClient()
-    const { error } = await supabase.from('categories').insert(input)
-    if (error) throw error
+  handler: async (input, { user }) => {
+    await withUser(user.id, (tx) =>
+      tx.insert(categories).values({
+        name: input.name,
+        type: input.type,
+        color: input.color,
+        icon: input.icon,
+        is_system: false,
+      }),
+    )
 
     revalidatePath(ROUTES.settings)
     revalidatePath(ROUTES.finance)
@@ -125,29 +169,14 @@ export const createCategory = action({
 export const updateCategory = action({
   role: 'admin',
   schema: categoryUpdateSchema,
-  handler: async ({ id, ...input }) => {
-    const supabase = await createClient()
-
-    const { data: category } = await supabase
-      .from('categories')
-      .select('is_system')
-      .eq('id', id)
-      .maybeSingle()
-
-    if (!category) throw new NotFoundError('Categoria')
-
-    // "Passagens" é referenciada pelo NOME dentro do trigger de receita.
-    // Renomeá-la faria o trigger falhar em toda venda futura.
-    if (category.is_system) {
-      throw new AppError('Categorias do sistema não podem ser alteradas.')
-    }
-
-    const { error } = await supabase
-      .from('categories')
-      .update({ name: input.name, color: input.color, icon: input.icon })
-      .eq('id', id)
-
-    if (error) throw error
+  handler: async ({ id, ...input }, { user }) => {
+    await withUser(user.id, async (tx) => {
+      await getEditableCategory(tx, id, 'alteradas')
+      await tx
+        .update(categories)
+        .set({ name: input.name, color: input.color, icon: input.icon })
+        .where(eq(categories.id, id))
+    })
 
     revalidatePath(ROUTES.settings)
     revalidatePath(ROUTES.finance)
@@ -157,34 +186,25 @@ export const updateCategory = action({
 export const deleteCategory = action({
   role: 'admin',
   schema: categoryDeleteSchema,
-  handler: async ({ id }) => {
-    const supabase = await createClient()
+  handler: async ({ id }, { user }) => {
+    await withUser(user.id, async (tx) => {
+      await getEditableCategory(tx, id, 'excluídas')
 
-    const { data: category } = await supabase
-      .from('categories')
-      .select('is_system')
-      .eq('id', id)
-      .maybeSingle()
+      const [{ total }] = await tx
+        .select({ total: count() })
+        .from(transactions)
+        .where(and(eq(transactions.category_id, id), isNull(transactions.deleted_at)))
 
-    if (!category) throw new NotFoundError('Categoria')
-    if (category.is_system) {
-      throw new AppError('Categorias do sistema não podem ser excluídas.')
-    }
+      if (total > 0) {
+        throw new AppError(
+          `Esta categoria tem ${total} lançamento(s). Reclassifique-os antes de excluí-la.`,
+        )
+      }
 
-    const { count } = await supabase
-      .from('transactions')
-      .select('id', { count: 'exact', head: true })
-      .eq('category_id', id)
-      .is('deleted_at', null)
-
-    if (count && count > 0) {
-      throw new AppError(
-        `Esta categoria tem ${count} lançamento(s). Reclassifique-os antes de excluí-la.`,
-      )
-    }
-
-    const { error } = await supabase.from('categories').delete().eq('id', id)
-    if (error) throw error
+      // Lançamentos já excluídos (soft delete) ainda apontam para a categoria:
+      // a FK `on delete restrict` barra a exclusão e o erro vira mensagem amigável.
+      await tx.delete(categories).where(eq(categories.id, id))
+    })
 
     revalidatePath(ROUTES.settings)
     revalidatePath(ROUTES.finance)

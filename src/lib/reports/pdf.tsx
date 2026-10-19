@@ -77,6 +77,13 @@ const styles = StyleSheet.create({
   empty: { marginTop: 24, textAlign: 'center', color: '#898781' },
 })
 
+/**
+ * A Helvetica padrão do PDF (WinAnsi) não tem "→" — usado no nome das rotas
+ * ("Montes Claros → BH") — e o caractere sairia como lixo. Sem uma fonte TTF
+ * no projeto, trocamos por "-". (Acentos, "—" e "·" existem no WinAnsi.)
+ */
+const pdfText = (text: string) => text.replace(/\s*→\s*/g, ' - ')
+
 function renderCell(value: unknown, column: ReportColumn): string {
   if (value === null || value === undefined || value === '') return '—'
 
@@ -88,7 +95,7 @@ function renderCell(value: unknown, column: ReportColumn): string {
     case 'date':
       return formatDate(String(value))
     default:
-      return String(value)
+      return pdfText(String(value))
   }
 }
 
@@ -102,10 +109,10 @@ function ReportDocument({ report }: { report: Report }) {
         <View style={styles.header} fixed>
           <View>
             <Text style={styles.brand}>EXPRESSO PRIME</Text>
-            <Text style={styles.title}>{report.title}</Text>
+            <Text style={styles.title}>{pdfText(report.title)}</Text>
           </View>
           <View>
-            <Text style={styles.meta}>{report.subtitle}</Text>
+            <Text style={styles.meta}>{pdfText(report.subtitle)}</Text>
             <Text style={styles.meta}>
               Emitido em {formatDateTime(report.generatedAt)}
             </Text>
@@ -128,7 +135,7 @@ function ReportDocument({ report }: { report: Report }) {
                     { textAlign: column.align ?? 'left' },
                   ]}
                 >
-                  {column.label}
+                  {pdfText(column.label)}
                 </Text>
               ))}
             </View>
